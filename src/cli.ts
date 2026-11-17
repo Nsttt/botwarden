@@ -1,0 +1,224 @@
+import { BunServices } from "@effect/platform-bun"
+import { Console, Effect, Layer, Option } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
+import packageJson from "../package.json" with { type: "json" }
+import { decodeTrailingArguments, normalizeTrailingArguments } from "./arguments.js"
+import { Bw } from "./bw.js"
+import { Create } from "./create.js"
+import { Discover } from "./discover.js"
+import { Doctor } from "./doctor.js"
+import { Env, parseAssignment } from "./env.js"
+import { Password } from "./password.js"
+import { Session } from "./session.js"
+
+const print = (value: unknown) => Console.log(JSON.stringify(value, null, 2))
+const fail = (message: string) => Effect.fail(Bw.fail(message))
+
+const toggle = (name: string) => Flag.Boolean(name).pipe(Flag.withDefault(false))
+const optional = <A>(flag: Flag.Flag<A>) => flag.pipe(Flag.optional, Flag.map(Option.getOrUndefined))
+
+// Bitwarden files items by folder, organization, and collection. Each takes a name or an ID.
+const scopeFlags = {
+  folder: optional(Flag.String("folder")).pipe(Flag.withDescription("Limit to a folder (name or ID)")),
+  organization: optional(Flag.String("organization")).pipe(
+    Flag.withDescription("Limit to an organization (name or ID)"),
+  ),
+  collection: optional(Flag.String("collection")).pipe(Flag.withDescription("Limit to a collection (name or ID)")),
+}
+
+const sourceFlags = {
+  clipboard: toggle("clipboard").pipe(Flag.withDescription("Read the macOS clipboard without printing or clearing it")),
+  stdin: toggle("stdin").pipe(Flag.withDescription("Read piped stdin, never an argument")),
+}
+const source = ({ clipboard, stdin }: { readonly clipboard: boolean; readonly stdin: boolean }) =>
+  clipboard === stdin
+    ? fail("Choose exactly one of --clipboard or --stdin")
+    : Effect.succeed<Bw.Source>(clipboard ? "clipboard" : "stdin")
+
+// Assignments are validated here rather than by the flag parser, which would print a
+// rejected value back. A secret pasted where a reference belongs must not be echoed.
+const assignments = (values: ReadonlyArray<string>) =>
+  Effect.try({
+    try: () => values.map(parseAssignment),
+    catch: (error) => Bw.fail(error instanceof Error ? error.message : "Invalid assignment"),
+  })
+const trailingCommand = Argument.String("command").pipe(Argument.atLeast(1))
+const exitWith = (code: number) =>
+  Effect.sync(() => {
+    process.exitCode = code
+  })
+
+// Discovery: metadata and bw:// references, never values.
+
+const find = Command.make(
+  "find",
+  {
+    queries: Argument.String("query").pipe(
+      Argument.atLeast(1),
+      Argument.withDescription("One or more title queries; quote queries containing spaces"),
+    ),
+    ...scopeFlags,
+  },
+  ({ queries, ...scope }) => Discover.find(queries, scope).pipe(Effect.flatMap(print)),
+).pipe(Command.withDescription("Find secret references without revealing values"))
+
+const inventory = Command.make("inventory", scopeFlags, (scope) =>
+  Discover.inventory(scope).pipe(Effect.flatMap((items) => print({ items }))),
+).pipe(Command.withDescription("List audit-safe item metadata without revealing values"))
+
+const audit = Command.make("audit", scopeFlags, (scope) => Discover.audit(scope).pipe(Effect.flatMap(print))).pipe(
+  Command.withDescription("Report organization issues without revealing values"),
+)
+
+// Writes: private input in, verified receipt out.
+
+const createApiCredential = Command.make(
+  "api-credential",
+  {
+    title: Flag.String("title").pipe(Flag.withDescription("Non-secret item title, e.g. Example API Key")),
+    folder: optional(Flag.String("folder")).pipe(Flag.withDescription("Optional destination folder (name or ID)")),
+    organization: optional(Flag.String("organization")).pipe(
+      Flag.withDescription("Create in an organization (name or ID); requires --collection"),
+    ),
+    collection: optional(Flag.String("collection")).pipe(
+      Flag.withDescription("Organization collection for the item (name or ID)"),
+    ),
+    ...sourceFlags,
+    url: optional(Flag.String("url")).pipe(Flag.withDescription("Optional non-secret website URL")),
+    notes: optional(Flag.String("notes")).pipe(Flag.withDescription("Optional non-secret operational notes")),
+  },
+  ({ clipboard, stdin, ...destination }) =>
+    Effect.gen(function* () {
+      yield* print(yield* Create.apiCredential(destination, yield* source({ clipboard, stdin })))
+    }),
+).pipe(Command.withDescription("Create and verify an API credential without revealing its value"))
+
+const create = Command.make("create").pipe(
+  Command.withDescription("Create a new credential from private input"),
+  Command.withSubcommands([createApiCredential]),
+)
+
+const password = Command.make(
+  "password",
+  {
+    item: Argument.String("item").pipe(Argument.withDescription("Item ID, or a title that matches exactly one item")),
+    ...sourceFlags,
+    apply: toggle("apply").pipe(Flag.withDescription("Update and verify; otherwise only compare")),
+  },
+  ({ clipboard, stdin, ...options }) =>
+    Effect.gen(function* () {
+      yield* print(yield* Password.password({ ...options, source: yield* source({ clipboard, stdin }) }))
+    }),
+).pipe(Command.withDescription("Compare or update a Login password from private input without revealing it"))
+
+// Consumption: values go to a process or file, not to the conversation.
+
+const read = Command.make("read", { reference: Argument.String("reference") }, ({ reference }) =>
+  Env.read(reference).pipe(Effect.flatMap((value) => Effect.sync(() => process.stdout.write(value)))),
+).pipe(Command.withDescription("Explicitly write one secret value to stdout"))
+
+const run = Command.make(
+  "run",
+  {
+    env: Flag.String("env").pipe(Flag.atLeast(1), Flag.withDescription("NAME=bw://reference; repeat for each secret")),
+    command: trailingCommand,
+  },
+  ({ env, command }) =>
+    assignments(env).pipe(
+      Effect.flatMap((parsed) => Env.run(parsed, decodeTrailingArguments(command))),
+      Effect.flatMap(exitWith),
+    ),
+).pipe(Command.withDescription("Run a command with secret references injected"))
+
+const envWrite = Command.make(
+  "write",
+  {
+    file: Argument.String("file"),
+    assignment: Argument.String("assignment").pipe(
+      Argument.atLeast(1),
+      Argument.withDescription("NAME=bw://reference; one per variable"),
+    ),
+  },
+  ({ file, assignment }) => assignments(assignment).pipe(Effect.flatMap((parsed) => Env.write(file, parsed))),
+).pipe(Command.withDescription("Replace an env file with secret references"))
+
+const envResolve = Command.make(
+  "resolve",
+  {
+    file: Argument.String("file"),
+    output: optional(Flag.String("output")),
+    inPlace: toggle("in-place"),
+  },
+  ({ file, output, inPlace }) =>
+    inPlace === (output !== undefined)
+      ? fail("Choose exactly one of --output or --in-place")
+      : Env.resolveFile(file, output ?? file),
+).pipe(Command.withDescription("Materialize secret references into a plaintext env file"))
+
+const envRun = Command.make("run", { file: Argument.String("file"), command: trailingCommand }, ({ file, command }) =>
+  Env.runFile(file, decodeTrailingArguments(command)).pipe(Effect.flatMap(exitWith)),
+).pipe(Command.withDescription("Run a command from a reference-based env file"))
+
+const env = Command.make("env").pipe(
+  Command.withDescription("Create, resolve, and use env files"),
+  Command.withSubcommands([envWrite, envResolve, envRun]),
+)
+
+// Access: the user unlocks once in their own terminal; the session key is remembered in macOS Keychain.
+
+const unlock = Command.make(
+  "unlock",
+  {
+    stdin: toggle("stdin").pipe(
+      Flag.withDescription("Save an existing session key from a pipe instead of asking for the master password"),
+    ),
+  },
+  ({ stdin }) => Session.unlock({ stdin, interactive: process.stdin.isTTY === true }).pipe(Effect.flatMap(print)),
+).pipe(
+  Command.withDescription(
+    "Unlock the vault with your master password and remember the session in macOS Keychain; run it yourself in a terminal",
+  ),
+)
+
+const lock = Command.make("lock", {}, () => Session.lock.pipe(Effect.flatMap(print))).pipe(
+  Command.withDescription("Forget the saved session and lock the vault, ending unattended access"),
+)
+
+const status = Command.make("status", {}, () => Session.status.pipe(Effect.flatMap(print))).pipe(
+  Command.withDescription("Report whether the vault is unlocked and where the session comes from"),
+)
+
+const sync = Command.make("sync", {}, () => Session.sync.pipe(Effect.flatMap(print))).pipe(
+  Command.withDescription("Pull the latest vault from the server; other commands read the local copy"),
+)
+
+const doctor = Command.make("doctor", {}, () => Doctor.doctor(packageJson.version).pipe(Effect.flatMap(print))).pipe(
+  Command.withDescription("Check the setup without unlocking or prompting; safe to paste into an issue"),
+)
+
+const root = Command.make("botwarden").pipe(
+  Command.withDescription("Find, create, and use Bitwarden secrets without exposing them by default"),
+  Command.withSubcommands([
+    find,
+    inventory,
+    audit,
+    create,
+    password,
+    read,
+    run,
+    env,
+    unlock,
+    lock,
+    status,
+    sync,
+    doctor,
+  ]),
+  Command.provideEffect(Bw.Credentials, () => Session.credentials),
+)
+
+export const program = Command.runWith(root, { version: packageJson.version })(
+  normalizeTrailingArguments(process.argv.slice(2)),
+).pipe(
+  Effect.provide(Session.layer.pipe(Layer.provideMerge(BunServices.layer))),
+  Effect.catchTag("Failure", (error) => Console.error(`botwarden: ${error.message}`).pipe(Effect.andThen(exitWith(1)))),
+)

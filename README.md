@@ -1,0 +1,98 @@
+# botwarden
+
+Bitwarden for coding agents. Your agent finds, uses, and saves secrets without seeing them, and never needs your master password.
+
+botwarden is a port of [2password](https://github.com/kitlangton/2password), which does the same job for 1Password. It wraps the Bitwarden CLI (`bw`). All output is JSON.
+
+## Install
+
+Requires [Bun](https://bun.sh) and the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`.
+
+```sh
+bun install
+bun link          # puts `botwarden` on your PATH
+```
+
+To teach an agent to use it, copy or symlink `skills/botwarden` into the agent's skills directory.
+
+## Unlock once
+
+Bitwarden opens a vault with your master password and hands back a session key. Run this yourself, in your own terminal:
+
+```sh
+botwarden unlock
+```
+
+`bw` asks for the master password; botwarden never sees it. The session key it returns is saved in macOS Keychain, and every later command uses it. Your agent can then work without prompting you, until you end the session:
+
+```sh
+botwarden lock      # forget the saved session and lock the vault
+botwarden status    # is the vault unlocked, and where does the session come from?
+```
+
+When the vault is locked, commands fail with a message that tells the agent to ask you to run `botwarden unlock`. They never prompt, and they never hang.
+
+On Linux, or in CI, set `BW_SESSION` instead. It takes priority over a saved session.
+
+## Use
+
+```sh
+botwarden find openai stripe        # returns bw:// references, never values
+botwarden run --env "OPENAI_API_KEY=bw://<item-id>/field/credential" -- bun dev
+botwarden env write .env.tpl "OPENAI_API_KEY=bw://<item-id>/field/credential"
+botwarden env run .env.tpl -- bun dev
+botwarden create api-credential --title "OpenAI API Key" --clipboard
+botwarden password "GitHub" --clipboard --apply
+```
+
+Run `botwarden --help` to see all commands.
+
+### References
+
+Bitwarden has no secret references of its own, so botwarden defines one:
+
+```
+bw://<item-id>/password         a built-in field: username, password, totp, or notes
+bw://<item-id>/field/<name>     a custom field, with its name percent-encoded
+```
+
+Items are addressed by ID because Bitwarden lets any number of items share a name. `find` returns ready-made references, so you rarely write one by hand. A `totp` reference resolves to the current one-time code.
+
+### API keys
+
+Bitwarden has no API-credential item type. `create api-credential` stores a secure note with a hidden `credential` field. A login would work too, but the browser extension would then offer your API key as a website password.
+
+## Safety
+
+- Only `read` and `env resolve` intentionally return or materialize a secret.
+- `run` and `env run` inject plaintext into the command you choose. botwarden does not print the value, but the command can; only use them with commands you trust with that credential. The command does not inherit `BW_SESSION` or Bitwarden API keys.
+- New secrets come in through the clipboard or a pipe, never as arguments. Every write is read back and compared before it is reported as done.
+- Writes are never retried automatically.
+- A value passed where a reference belongs is refused without being echoed.
+
+### What the saved session can reach
+
+This is the main difference from 2password, and it matters. A 1Password service account can be limited to one vault. A Bitwarden session key cannot be limited: it opens everything your account can see, and it stays valid until you run `botwarden lock` (or `bw lock`, or unlock again elsewhere). Any process running as your macOS user can ask Keychain for it.
+
+So the boundary is your user account, not a vault. If you want an agent to reach only a few credentials, use a separate Bitwarden account that holds only those, or [Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/), which has scoped machine accounts. botwarden does not support Secrets Manager.
+
+## Other differences from 2password
+
+- **Scopes.** 1Password has vaults. Bitwarden has folders, organizations, and collections, so `--vault` becomes `--folder`, `--organization`, and `--collection`. Each takes a name or an ID, and when you give several, all must match.
+- **Speed.** Each `bw` call takes a couple of seconds, so botwarden makes as few as it can: one for `find` however many queries you give it, and one for a whole env file.
+- **Freshness.** `bw` answers from a local copy of the vault. `unlock` syncs it; run `botwarden sync` if an item you just added elsewhere is missing.
+- **Platforms.** A saved session needs macOS. Windows is not supported.
+- **Passkeys.** `password --apply` refuses logins that have a passkey, because a command-line edit may not preserve it.
+
+For cards, identities, SSH keys, attachments, sharing, and deleting, use `bw` directly.
+
+## Development
+
+```sh
+bun run check          # format, lint, typecheck, test
+bun run test:keychain  # opt-in: round-trips a test entry through the real macOS Keychain
+```
+
+The tests run against a fake `bw` in `test/fixtures/bin`, so they never touch a real vault. Two tests call the real `bw`, using commands that need no login.
+
+MIT. Portions derived from 2password by Kit Langton.

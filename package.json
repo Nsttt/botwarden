@@ -1,0 +1,44 @@
+{
+  "name": "botwarden",
+  "version": "0.1.0",
+  "description": "Bitwarden for coding agents: find, use, and save secrets without exposing them.",
+  "keywords": [
+    "agents",
+    "bitwarden",
+    "bw",
+    "cli",
+    "secrets",
+    "skill"
+  ],
+  "license": "MIT",
+  "bin": {
+    "botwarden": "bin/botwarden"
+  },
+  "files": [
+    "bin",
+    "src",
+    "skills"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "test:keychain": "BOTWARDEN_KEYCHAIN_TEST=1 bun test test/keychain.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
+    "format": "oxfmt",
+    "check": "oxfmt --check && oxlint --deny-warnings && tsc --noEmit && bun test"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "^4.1.4",
+    "effect": "^4.1.4"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "oxfmt": "^0.79.0",
+    "oxlint": "^1.94.0",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.3.0"
+  }
+}

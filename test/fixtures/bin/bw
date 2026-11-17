@@ -1,0 +1,122 @@
+#!/usr/bin/env bun
+// A stand-in for the Bitwarden CLI. It follows the real contract that botwarden depends on:
+// JSON on stdout, fixed error strings on stderr, items as base64 JSON on stdin, and a vault
+// that only opens for the current session key. Every invocation is logged for assertions.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+
+const statePath = process.env.FAKE_BW_STATE
+if (!statePath) {
+  process.stderr.write("FAKE_BW_STATE is not set")
+  process.exit(2)
+}
+const state = JSON.parse(readFileSync(statePath, "utf8"))
+const argv = process.argv.slice(2)
+const flags = new Set(argv.filter((argument) => argument.startsWith("--")))
+const [command, object, id] = argv.filter((argument) => !argument.startsWith("--"))
+
+if (process.env.FAKE_BW_LOG) {
+  appendFileSync(process.env.FAKE_BW_LOG, `${JSON.stringify({ argv, session: process.env.BW_SESSION ?? null })}\n`)
+}
+
+const save = () => writeFileSync(statePath, JSON.stringify(state))
+const out = (value) => process.stdout.write(typeof value === "string" ? value : JSON.stringify(value))
+const die = (message) => {
+  process.stderr.write(message)
+  process.exit(1)
+}
+const requireUnlocked = () => {
+  if (!state.loggedIn) die("You are not logged in.")
+  if (state.session === null || process.env.BW_SESSION !== state.session) die("Vault is locked.")
+}
+const stdinItem = async () => JSON.parse(Buffer.from(await Bun.stdin.text(), "base64").toString())
+const now = "2026-11-17T12:00:00.000Z"
+
+if (flags.has("--version")) {
+  out("2026.1.0")
+} else if (command === "unlock" && flags.has("--raw")) {
+  // The real CLI prompts for the master password here; the fake grants a fresh session key.
+  if (!state.loggedIn) die("You are not logged in.")
+  if (flags.has("--nointeraction")) die("Master password is required.")
+  state.counter += 1
+  state.session = `session-${state.counter}`
+  save()
+  out(state.session)
+} else if (!flags.has("--nointeraction") || process.env.BW_NOINTERACTION !== "true") {
+  // Anything else without both guards would prompt for the master password on a locked vault.
+  die("The fake bw was called interactively.")
+} else if (command === "status") {
+  out({
+    serverUrl: "https://vault.example.com",
+    lastSync: state.lastSync,
+    userEmail: "private-person@example.com",
+    userId: "99999999-9999-4999-8999-999999999999",
+    status: !state.loggedIn
+      ? "unauthenticated"
+      : state.session !== null && process.env.BW_SESSION === state.session
+        ? "unlocked"
+        : "locked",
+  })
+} else if (command === "unlock" && flags.has("--check")) {
+  requireUnlocked()
+  out("Vault is unlocked!")
+} else if (command === "lock") {
+  if (!state.loggedIn) die("You are not logged in.")
+  state.session = null
+  save()
+  out("Your vault is locked.")
+} else if (command === "sync") {
+  requireUnlocked()
+  if (state.faults.sync === "fail") die("Syncing failed.")
+  state.lastSync = now
+  save()
+  out("Syncing complete.")
+} else if (command === "list") {
+  requireUnlocked()
+  const collection = state[object]
+  if (!Array.isArray(collection)) die(`Unknown object: ${object}`)
+  out(collection)
+} else if (command === "get" && object === "item") {
+  requireUnlocked()
+  const item = state.items.find((candidate) => candidate.id === id)
+  if (!item) die("Not found.")
+  out(item)
+} else if (command === "get" && object === "totp") {
+  requireUnlocked()
+  const item = state.items.find((candidate) => candidate.id === id)
+  if (!item?.login?.totp) die("No TOTP available for this login.")
+  out("123456")
+} else if (command === "create" && object === "item") {
+  requireUnlocked()
+  if (state.faults.create === "fail") die("Request failed.")
+  const item = await stdinItem()
+  state.counter += 1
+  const created = {
+    object: "item",
+    id: `00000000-0000-4000-8000-${String(state.counter).padStart(12, "0")}`,
+    creationDate: now,
+    revisionDate: now,
+    ...item,
+  }
+  const stored = structuredClone(created)
+  // Faults model a server that answers one thing and keeps another.
+  if (state.faults.create === "wrong-value") stored.fields[0].value = "something-else"
+  if (state.faults.create === "wrong-title") stored.name = "Someone Else's Item"
+  state.items.push(stored)
+  save()
+  out(state.faults.create === "garbage" ? "not json" : created)
+} else if (command === "edit" && object === "item") {
+  requireUnlocked()
+  if (state.faults.edit === "fail") die("Request failed.")
+  const item = await stdinItem()
+  const index = state.items.findIndex((candidate) => candidate.id === id)
+  if (index === -1) die("Not found.")
+  if (state.faults.edit !== "ignore") {
+    const edited = { ...item, revisionDate: now, login: { ...item.login, passwordRevisionDate: now } }
+    if (state.faults.edit === "drop-field") edited.fields = []
+    state.items[index] = edited
+    save()
+  }
+  out(state.items[index])
+} else {
+  die(`Unknown command: ${argv.join(" ")}`)
+}
