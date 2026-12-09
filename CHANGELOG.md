@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.0...botwarden-v0.1.1) (2026-12-09)
+
+
+### Documentation
+
+* lead install with bun add -g and bunx skills add ([27d7e4f](https://github.com/Nsttt/botwarden/commit/27d7e4fdfbeb4b9088286c2daee7096c70064934))
+
 ## 0.1.0 (2026-12-09)
 
 
