@@ -34,5 +34,6 @@ describe.skipIf(!enabled || store === undefined)(store?.name ?? "saved session s
       }).pipe(Effect.provide(BunServices.layer)),
     )
     expect(result).toEqual([undefined, first, second, undefined])
-  })
+    // About nine helper runs. Each starts powershell.exe on Windows, which takes about a second on CI.
+  }, 60_000)
 })
