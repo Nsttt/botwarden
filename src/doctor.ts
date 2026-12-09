@@ -1,5 +1,4 @@
 import { Effect, Option, Schema } from "effect"
-import { ChildProcess } from "effect/process"
 import { Bw } from "./bw.js"
 import { Prompt } from "./prompt.js"
 
@@ -18,16 +17,20 @@ const Status = Schema.Struct({
 
 // Only what is safe to paste into a public issue: versions and state, never
 // the account email, server URL, or anything from the vault.
-const local = (args: ReadonlyArray<string>) =>
-  Bw.capture(
-    ChildProcess.make(Bw.program("bw"), [...args, "--nointeraction"], {
-      env: { BW_NOINTERACTION: "true" },
-      extendEnv: true,
-      stdin: "ignore",
-      stderr: "ignore",
-    }),
-    "bw unavailable",
-  ).pipe(Effect.timeout("20 seconds"), Effect.option, Effect.map(Option.getOrUndefined))
+const local = (args: ReadonlyArray<string>) => {
+  const started = Bw.command("bw", [...args, "--nointeraction"], {
+    env: { BW_NOINTERACTION: "true" },
+    extendEnv: true,
+    stdin: "ignore",
+    stderr: "ignore",
+  })
+  if (typeof started === "string") return Effect.succeed(undefined)
+  return Bw.capture(started, "bw unavailable").pipe(
+    Effect.timeout("20 seconds"),
+    Effect.option,
+    Effect.map(Option.getOrUndefined),
+  )
+}
 
 // Never reads Keychain and never unlocks anything, so it cannot prompt.
 export const doctor = (version: string) =>

@@ -59,6 +59,42 @@ export const which = (name: string) => Bun.which(name, { PATH: process.env.PATH 
 // fails) when the program is missing. Elsewhere the OS already searches PATH alone.
 export const program = (name: string) => (windows ? (which(name) ?? `${name}-not-found-on-PATH`) : name)
 
+// Node refuses to start a .cmd or .bat file directly (spawn EINVAL), and npm installs bw, and npm
+// itself, as one. cmd.exe re-reads a batch file's command line by its own rules (BatBadBut), and some
+// characters cannot be escaped for it, so an argument holding one is refused, as Bun's own spawn does.
+const batchFile = /\.(?:cmd|bat)[. ]*$/i
+const batchUnsafe = /["%&|<>^\r\n]/
+
+// The command line cmd.exe runs for a batch file: the path and every argument quoted, or undefined
+// when some part holds a character cmd.exe would reinterpret.
+export const batchCommandLine = (path: string, args: ReadonlyArray<string>) =>
+  [path, ...args].some((part) => batchUnsafe.test(part))
+    ? undefined
+    : [path, ...args].map((part) => `"${part}"`).join(" ")
+
+// How to start a program. On Windows a bare name resolves through PATH only, and a batch file runs
+// through cmd.exe with the command line above, passed whole. Elsewhere the OS searches PATH itself.
+export const command = (
+  name: string,
+  args: ReadonlyArray<string>,
+  options: ChildProcess.CommandOptions = {},
+): ChildProcess.Command | "missing" | "unsafe" => {
+  if (!windows) return ChildProcess.make(name, args, options)
+  const resolved = /[\\/]/.test(name) ? name : which(name)
+  if (resolved === null) return "missing"
+  if (!batchFile.test(resolved)) return ChildProcess.make(resolved, args, options)
+  const line = batchCommandLine(resolved, args)
+  return line === undefined ? "unsafe" : ChildProcess.make(line, [], { ...options, shell: true })
+}
+
+// Starts bw, which requireBw has already found.
+const bwCommand = (args: ReadonlyArray<string>, options: ChildProcess.CommandOptions) => {
+  const started = command("bw", args, options)
+  return typeof started === "string"
+    ? Effect.fail(fail(started === "missing" ? MISSING : "The Bitwarden CLI cannot be started safely"))
+    : Effect.succeed(started)
+}
+
 const requireBw = Effect.suspend(() => (which("bw") === null ? Effect.fail(fail(MISSING)) : Effect.void))
 
 const output = Effect.fn("output")(function* (command: ChildProcess.Command) {
@@ -148,14 +184,12 @@ export const bw = Effect.fn("bw")(
     yield* requireBw
     const credentials = yield* Credentials
     const call = (authentication: Environment) =>
-      output(
-        ChildProcess.make(program("bw"), [...args, "--nointeraction"], {
-          env: { ...authentication, BW_NOINTERACTION: "true" },
-          extendEnv: true,
-          stdin: options.input === undefined ? "ignore" : Stream.make(new TextEncoder().encode(options.input)),
-          stderr: "pipe",
-        }),
-      )
+      bwCommand([...args, "--nointeraction"], {
+        env: { ...authentication, BW_NOINTERACTION: "true" },
+        extendEnv: true,
+        stdin: options.input === undefined ? "ignore" : Stream.make(new TextEncoder().encode(options.input)),
+        stderr: "pipe",
+      }).pipe(Effect.flatMap(output))
     let authentication = yield* credentials.environment
     let result = yield* call(authentication)
     // A locked vault refuses every command before it does anything, writes included, so after the
@@ -198,7 +232,7 @@ export const unlockInteractively = Effect.fn("unlockInteractively")(
     yield* requireBw
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const handle = yield* spawner.spawn(
-      ChildProcess.make(program("bw"), ["unlock", "--raw"], {
+      yield* bwCommand(["unlock", "--raw"], {
         env: { BW_SESSION: undefined, BW_NOINTERACTION: undefined },
         extendEnv: true,
         stdin: "inherit",
@@ -225,7 +259,7 @@ export const unlockWithPassword = Effect.fn("unlockWithPassword")(
   function* (password: Redacted.Redacted<string>) {
     yield* requireBw
     const result = yield* output(
-      ChildProcess.make(program("bw"), ["unlock", "--passwordenv", PASSWORD_VARIABLE, "--raw", "--nointeraction"], {
+      yield* bwCommand(["unlock", "--passwordenv", PASSWORD_VARIABLE, "--raw", "--nointeraction"], {
         env: { BW_SESSION: undefined, BW_NOINTERACTION: "true", [PASSWORD_VARIABLE]: Redacted.value(password) },
         extendEnv: true,
         stdin: "ignore",
@@ -241,35 +275,32 @@ export const unlockWithPassword = Effect.fn("unlockWithPassword")(
   Effect.mapError((error) => (error instanceof Failure ? error : fail("Failed to run the Bitwarden CLI"))),
 )
 
-// A bare command name resolves through PATH only, for the same reason as `program`. Unlike bw,
-// the user's command may legitimately be a path, which is used as given.
-const executable = (name: string) => (windows && !/[\\/]/.test(name) ? which(name) : name)
-
 // Runs the user's command attached to this terminal and returns its exit code.
 // The command receives the resolved secrets and none of Bitwarden's own credentials.
 export const exec = Effect.fn("exec")(
-  function* (command: ReadonlyArray<string>, env: Environment) {
-    const [name, ...args] = command
+  function* (argv: ReadonlyArray<string>, env: Environment) {
+    const [name, ...args] = argv
     if (name === undefined) return yield* fail("A command is required after --")
-    const resolved = executable(name)
-    if (resolved === null) return yield* fail(`Could not start the command: ${name}`)
+    const started = command(name, args, {
+      env: { ...withoutBitwarden, ...env },
+      extendEnv: true,
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    })
+    if (started === "missing") return yield* fail(`Could not start the command: ${name}`)
+    if (started === "unsafe") {
+      return yield* fail(
+        `Could not start the command: ${name}. It is a .cmd or .bat file, and Windows cannot pass it an argument containing " % & | < > or ^ safely`,
+      )
+    }
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    return Number(
-      yield* spawner.exitCode(
-        ChildProcess.make(resolved, args, {
-          env: { ...withoutBitwarden, ...env },
-          extendEnv: true,
-          stdin: "inherit",
-          stdout: "inherit",
-          stderr: "inherit",
-        }),
-      ),
-    )
+    return Number(yield* spawner.exitCode(started))
   },
-  (effect, command) =>
+  (effect, argv) =>
     effect.pipe(
       Effect.mapError((error) =>
-        error instanceof Failure ? error : fail(`Could not start the command: ${command[0] ?? ""}`),
+        error instanceof Failure ? error : fail(`Could not start the command: ${argv[0] ?? ""}`),
       ),
     ),
 )

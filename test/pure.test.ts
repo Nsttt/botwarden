@@ -205,3 +205,17 @@ describe("finding programs", () => {
     }
   })
 })
+
+describe("batch files on Windows", () => {
+  test("run through cmd.exe with the path and every argument quoted", () => {
+    expect(Bw.batchCommandLine("C:\\Program Files\\nodejs\\bw.cmd", ["get", "item", "a b", "--nointeraction"])).toBe(
+      '"C:\\Program Files\\nodejs\\bw.cmd" "get" "item" "a b" "--nointeraction"',
+    )
+  })
+
+  test("refuse any argument cmd.exe would reinterpret, rather than escape it", () => {
+    for (const unsafe of ['say "hi"', "%PATH%", "a&calc", "a|b", "<in", ">out", "a^b", "line\nbreak"]) {
+      expect(Bw.batchCommandLine("C:\\bin\\npm.cmd", ["run", unsafe])).toBeUndefined()
+    }
+  })
+})
