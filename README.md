@@ -24,7 +24,13 @@ bun install
 bun link          # puts `botwarden` on your PATH
 ```
 
-To teach an agent to use it, copy or symlink `skills/botwarden` into the agent's skills directory. Every release archive includes it.
+To teach an agent to use it, install the skill with [skills](https://github.com/vercel-labs/skills):
+
+```sh
+npx skills add Nsttt/botwarden
+```
+
+Or copy or symlink `skills/botwarden` into the agent's skills directory. Every release archive includes it.
 
 ## Unlock once
 
