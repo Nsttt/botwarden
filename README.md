@@ -6,14 +6,25 @@ botwarden is a port of [2password](https://github.com/kitlangton/2password), whi
 
 ## Install
 
-Requires [Bun](https://bun.sh) and the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`.
+Requires the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`.
+
+Each [release](https://github.com/Nsttt/botwarden/releases) has a standalone binary for macOS (Apple Silicon and Intel), Linux (x64 and arm64), and Windows (x64). It needs no Bun. Download the archive for your platform, check it against `SHA256SUMS`, and put the binary on your `PATH`:
+
+```sh
+gh release download --repo Nsttt/botwarden --pattern '*darwin-arm64*' --pattern SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf botwarden-v*-darwin-arm64.tar.gz
+mv botwarden-v*-darwin-arm64/botwarden ~/.local/bin/
+```
+
+Or run it from a checkout with [Bun](https://bun.sh):
 
 ```sh
 bun install
 bun link          # puts `botwarden` on your PATH
 ```
 
-To teach an agent to use it, copy or symlink `skills/botwarden` into the agent's skills directory.
+To teach an agent to use it, copy or symlink `skills/botwarden` into the agent's skills directory. Every release archive includes it.
 
 ## Unlock once
 
@@ -23,7 +34,7 @@ Bitwarden opens a vault with your master password and hands back a session key. 
 botwarden unlock
 ```
 
-`bw` asks for the master password; botwarden never sees it. The session key it returns is saved in macOS Keychain, and every later command uses it. Your agent can then work without prompting you, until you end the session:
+`bw` asks for the master password; botwarden never sees it. The session key it returns is saved in macOS Keychain (on Windows, in a file under `%LOCALAPPDATA%` encrypted for your user with DPAPI), and every later command uses it. Your agent can then work without prompting you, until you end the session:
 
 ```sh
 botwarden lock      # forget the saved session and lock the vault
@@ -65,23 +76,23 @@ Bitwarden has no API-credential item type. `create api-credential` stores a secu
 ## Safety
 
 - Only `read` and `env resolve` intentionally return or materialize a secret.
-- `run` and `env run` inject plaintext into the command you choose. botwarden does not print the value, but the command can; only use them with commands you trust with that credential. The command does not inherit `BW_SESSION` or Bitwarden API keys.
+- `run` and `env run` inject plaintext into the command you choose. botwarden does not print the value, but the command can; only use them with commands you trust with that credential. The command does not inherit `BW_SESSION`, `BW_PASSWORD`, or Bitwarden API keys.
 - New secrets come in through the clipboard or a pipe, never as arguments. Every write is read back and compared before it is reported as done.
 - Writes are never retried automatically.
 - A value passed where a reference belongs is refused without being echoed.
 
 ### What the saved session can reach
 
-This is the main difference from 2password, and it matters. A 1Password service account can be limited to one vault. A Bitwarden session key cannot be limited: it opens everything your account can see, and it stays valid until you run `botwarden lock` (or `bw lock`, or unlock again elsewhere). Any process running as your macOS user can ask Keychain for it.
+This is the main difference from 2password, and it matters. A 1Password service account can be limited to one vault. A Bitwarden session key cannot be limited: it opens everything your account can see, and it stays valid until you run `botwarden lock` (or `bw lock`, or unlock again elsewhere). Any process running as your user can ask Keychain for it, or on Windows decrypt the DPAPI file.
 
-So the boundary is your user account, not a vault. If you want an agent to reach only a few credentials, use a separate Bitwarden account that holds only those, or [Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/), which has scoped machine accounts. botwarden does not support Secrets Manager.
+So the boundary is your user account, not a vault. botwarden has no scoped access and does not try to imitate one: an agent with a session can reach your whole vault, and `botwarden lock` is how you take that away.
 
 ## Other differences from 2password
 
 - **Scopes.** 1Password has vaults. Bitwarden has folders, organizations, and collections, so `--vault` becomes `--folder`, `--organization`, and `--collection`. Each takes a name or an ID, and when you give several, all must match.
 - **Speed.** Each `bw` call takes a couple of seconds, so botwarden makes as few as it can: one for `find` however many queries you give it, and one for a whole env file.
 - **Freshness.** `bw` answers from a local copy of the vault. `unlock` syncs it; run `botwarden sync` if an item you just added elsewhere is missing.
-- **Platforms.** A saved session needs macOS. Windows is not supported.
+- **Platforms.** A saved session and `--clipboard` need macOS or Windows. On Windows, `bw`, PowerShell, and the command you `run` are found through `PATH` only, never the current directory, so a program planted in a repository cannot stand in for them.
 - **Passkeys.** `password --apply` refuses logins that have a passkey, because a command-line edit may not preserve it.
 
 For cards, identities, SSH keys, attachments, sharing, and deleting, use `bw` directly.
@@ -90,7 +101,8 @@ For cards, identities, SSH keys, attachments, sharing, and deleting, use `bw` di
 
 ```sh
 bun run check          # format, lint, typecheck, test
-bun run test:keychain  # opt-in: round-trips a test entry through the real macOS Keychain
+bun run build          # release archives for every platform in dist/ (macOS host: it signs the macOS ones)
+bun run test:keychain  # opt-in: round-trips a test entry through the real Keychain (macOS) or DPAPI store (Windows)
 ```
 
 The tests run against a fake `bw` in `test/fixtures/bin`, so they never touch a real vault. Two tests call the real `bw`, using commands that need no login.
