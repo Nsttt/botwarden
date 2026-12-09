@@ -10,7 +10,15 @@
     "secrets",
     "skill"
   ],
+  "homepage": "https://github.com/Nsttt/botwarden#readme",
+  "bugs": {
+    "url": "https://github.com/Nsttt/botwarden/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nsttt/botwarden.git"
+  },
   "bin": {
     "botwarden": "bin/botwarden"
   },
