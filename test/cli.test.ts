@@ -54,15 +54,16 @@ describe("run", () => {
         "--env",
         `KEY=${openai}`,
         "--",
-        ...printEnv("GH", "KEY", "BW_SESSION", "BW_CLIENTSECRET", "KEPT"),
+        ...printEnv("GH", "KEY", "BW_SESSION", "BW_PASSWORD", "BW_CLIENTSECRET", "KEPT"),
       ],
-      { env: { BW_CLIENTSECRET: "client-secret", KEPT: "kept" } },
+      { env: { BW_PASSWORD: "master-SECRET-password", BW_CLIENTSECRET: "client-secret", KEPT: "kept" } },
     )
     expect(result.exitCode).toBe(0)
     expect(JSON.parse(result.stdout)).toEqual({
       GH: "gh-pass-SECRET-1",
       KEY: "sk-openai-SECRET-3",
       BW_SESSION: null,
+      BW_PASSWORD: null,
       BW_CLIENTSECRET: null,
       KEPT: "kept",
     })
