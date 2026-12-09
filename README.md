@@ -6,9 +6,18 @@ botwarden is a port of [2password](https://github.com/kitlangton/2password), whi
 
 ## Install
 
-Requires the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`.
+Requires [Bun](https://bun.sh/) and the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`.
 
-Each [release](https://github.com/Nsttt/botwarden/releases) has a standalone binary for macOS (Apple Silicon and Intel), Linux (x64 and arm64), and Windows (x64). It needs no Bun. Download the archive for your platform, check it against `SHA256SUMS`, and put the binary on your `PATH`:
+```sh
+bun add -g botwarden                # the CLI
+bunx skills add Nsttt/botwarden     # teaches your agent to use it
+```
+
+The skill installs with [skills](https://github.com/vercel-labs/skills). You can also copy or symlink `skills/botwarden` into the agent's skills directory; every release archive includes it.
+
+### Without Bun
+
+Each [release](https://github.com/Nsttt/botwarden/releases) has a standalone binary for macOS (Apple Silicon and Intel), Linux (x64 and arm64), and Windows (x64). Download the archive for your platform, check it against `SHA256SUMS`, and put the binary on your `PATH`:
 
 ```sh
 gh release download --repo Nsttt/botwarden --pattern '*darwin-arm64*' --pattern SHA256SUMS
@@ -17,20 +26,12 @@ tar -xzf botwarden-v*-darwin-arm64.tar.gz
 mv botwarden-v*-darwin-arm64/botwarden ~/.local/bin/
 ```
 
-Or run it from a checkout with [Bun](https://bun.sh):
+### From a checkout
 
 ```sh
 bun install
 bun link          # puts `botwarden` on your PATH
 ```
-
-To teach an agent to use it, install the skill with [skills](https://github.com/vercel-labs/skills):
-
-```sh
-npx skills add Nsttt/botwarden
-```
-
-Or copy or symlink `skills/botwarden` into the agent's skills directory. Every release archive includes it.
 
 ## Unlock once
 
