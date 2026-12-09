@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.1...botwarden-v0.1.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* add repository to package.json so npm provenance verifies ([bc88ef9](https://github.com/Nsttt/botwarden/commit/bc88ef9cddf53a42e8a77efc7b6a9ee2f4a326cd))
+
 ## [0.1.1](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.0...botwarden-v0.1.1) (2026-12-09)
 
 

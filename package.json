@@ -1,6 +1,6 @@
 {
   "name": "botwarden",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Bitwarden for coding agents: find, use, and save secrets without exposing them.",
   "keywords": [
     "agents",
