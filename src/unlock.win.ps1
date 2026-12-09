@@ -10,8 +10,32 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-# The Bitwarden app's icon when it is installed, otherwise the system shield, with an "AI" badge in
-# its corner so the dialog reads as botwarden, an agent asking, rather than the Bitwarden app itself.
+# Without the Bitwarden app: a blue tile with a white padlock from Windows' own icon font. Not the
+# system shield, which Windows uses to mean "needs administrator rights".
+function New-LockTile([int]$size) {
+  $tile = New-Object System.Drawing.Bitmap($size, $size)
+  $g = [System.Drawing.Graphics]::FromImage($tile)
+  $g.SmoothingMode = 'AntiAlias'
+  $g.TextRenderingHint = 'AntiAliasGridFit'
+  $radius = [int]($size * 0.22)
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $path.AddArc(0, 0, 2 * $radius, 2 * $radius, 180, 90)
+  $path.AddArc($size - 2 * $radius - 1, 0, 2 * $radius, 2 * $radius, 270, 90)
+  $path.AddArc($size - 2 * $radius - 1, $size - 2 * $radius - 1, 2 * $radius, 2 * $radius, 0, 90)
+  $path.AddArc(0, $size - 2 * $radius - 1, 2 * $radius, 2 * $radius, 90, 90)
+  $path.CloseFigure()
+  $g.FillPath((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(23, 93, 220))), $path)
+  $glyphs = New-Object System.Drawing.Font('Segoe MDL2 Assets', [single]($size * 0.5), [System.Drawing.GraphicsUnit]::Pixel)
+  $format = New-Object System.Drawing.StringFormat
+  $format.Alignment = 'Center'; $format.LineAlignment = 'Center'
+  # U+E72E is the padlock in Segoe MDL2 Assets, present on every Windows 10 and 11 system.
+  $g.DrawString([string][char]0xE72E, $glyphs, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF(0, 0, $size, $size)), $format)
+  $g.Dispose()
+  $tile
+}
+
+# The Bitwarden app's icon when it is installed, otherwise the lock tile, with an "AI" badge in its
+# corner so the dialog reads as botwarden, an agent asking, rather than the Bitwarden app itself.
 function New-BadgedIcon([int]$size) {
   $base = $null
   foreach ($candidate in @(
@@ -22,7 +46,7 @@ function New-BadgedIcon([int]$size) {
       break
     }
   }
-  if ($null -eq $base) { $base = [System.Drawing.SystemIcons]::Shield.ToBitmap() }
+  if ($null -eq $base) { $base = New-LockTile 256 }
   $bitmap = New-Object System.Drawing.Bitmap($size, $size)
   $g = [System.Drawing.Graphics]::FromImage($bitmap)
   $g.SmoothingMode = 'AntiAlias'
@@ -30,7 +54,7 @@ function New-BadgedIcon([int]$size) {
   $g.TextRenderingHint = 'AntiAliasGridFit'
   $g.DrawImage($base, 0, 0, $size, $size)
   # A violet pill in the bottom-right corner, ringed in white so it stands off the icon.
-  $w = [int]($size * 0.5); $h = [int]($size * 0.32)
+  $w = [int]($size * 0.58); $h = [int]($size * 0.38)
   $x = $size - $w - 1; $y = $size - $h - 1
   $pill = {
     param($left, $top, $width, $height)
