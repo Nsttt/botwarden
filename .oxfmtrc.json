@@ -1,4 +1,5 @@
 {
   "semi": false,
-  "printWidth": 120
+  "printWidth": 120,
+  "ignorePatterns": ["CHANGELOG.md", ".release-please-manifest.json"]
 }
