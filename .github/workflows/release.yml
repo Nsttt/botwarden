@@ -1,0 +1,92 @@
+name: Release
+
+# release-please keeps a release PR open that bumps the version and CHANGELOG.md from Conventional
+# Commits. Merging it tags the release; the jobs below then build, verify, and attach the binaries.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write # tags, releases, and release assets
+  pull-requests: write # the release PR
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    # macOS, so the macOS binaries can be signed; every other target cross-compiles from here.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # The main binaries must start on their own platform before anything is published. darwin-x64 and
+  # linux-arm64 come from the same build and are not run here: hosted runners for them come and go.
+  verify:
+    needs: [release-please, build]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-latest, target: darwin-arm64, archive: tar.gz, binary: botwarden }
+          - { os: ubuntu-latest, target: linux-x64, archive: tar.gz, binary: botwarden }
+          - { os: windows-latest, target: windows-x64, archive: zip, binary: botwarden.exe }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.release-please.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Check the checksum
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null; then check="sha256sum -c -"; else check="shasum -a 256 -c -"; fi
+          grep "botwarden-v$VERSION-${{ matrix.target }}" SHA256SUMS | $check
+      - name: Unpack
+        run: |
+          folder="botwarden-v$VERSION-${{ matrix.target }}"
+          if [ "${{ matrix.archive }}" = zip ]; then unzip -q "dist/$folder.zip"; else tar -xzf "dist/$folder.tar.gz"; fi
+          echo "BINARY=$PWD/$folder/${{ matrix.binary }}" >> "$GITHUB_ENV"
+      - run: test "$("$BINARY" --version)" = "botwarden v$VERSION"
+      # doctor never unlocks or prompts, and works without bw installed.
+      - run: '"$BINARY" doctor'
+
+  publish:
+    needs: [release-please, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: gh release upload "${{ needs.release-please.outputs.tag_name }}" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

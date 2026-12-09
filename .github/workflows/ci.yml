@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS and Windows each cover their own clipboard and saved-session paths; Linux covers BW_SESSION only.
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      # npm silently rewrites invalid package.json fields on publish, and has dropped a bin entry before.
+      - run: npm pkg fix && git diff --exit-code package.json
+      # The real DPAPI session store, with a disposable fictional key. CI only: it touches the user's store.
+      - if: runner.os == 'Windows'
+        run: bun run test:keychain
+      # A compiled binary carries no source tree, so anything it loads from disk at run time is missing.
+      # Compile one for this platform and run it from an empty folder, as a release would.
+      - name: Compiled binary starts
+        shell: bash
+        run: |
+          version="$(bun -p 'require("./package.json").version')"
+          out="$RUNNER_TEMP/compiled"
+          bun build src/main.ts --compile --outfile="$out/botwarden"
+          cd "$out"
+          test "$(./botwarden --version)" = "botwarden v$version"
+          ./botwarden doctor
