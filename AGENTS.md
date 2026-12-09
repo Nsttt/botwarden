@@ -76,5 +76,6 @@ Releases are automated with release-please (`.github/workflows/release.yml`), so
 1. Every push to `main` updates an open release PR with the next version and `CHANGELOG.md`.
 2. Merging that PR tags `vX.Y.Z` and creates the GitHub release.
 3. The workflow then builds every binary on macOS, runs each main one on its own platform, and attaches the archives and `SHA256SUMS` to the release.
+4. Once the binaries pass, the `npm` job publishes the package to npm with trusted publishing (OIDC, no token), so `bun add -g botwarden` gets the new version.
 
 The release PR is opened by GitHub Actions, so CI does not run on it automatically; it only changes the version and changelog. To build archives locally, run `bun run build` on a Mac.
