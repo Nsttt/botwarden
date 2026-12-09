@@ -212,7 +212,13 @@ describe("a vault the agent cannot open", () => {
     })
     const result = await runCli(vault, ["unlock"])
     expect(result.exitCode).toBe(1)
-    expect(result.stderr).toContain("the user must run it in their own terminal")
-    expect(vault.calls().map(({ argv }) => argv.join(" "))).toEqual(["status --nointeraction"])
+    if (process.platform === "darwin" || process.platform === "win32") {
+      expect(result.stderr).toContain("the user must run it in their own terminal")
+      expect(vault.calls().map(({ argv }) => argv.join(" "))).toEqual(["status --nointeraction"])
+    } else {
+      // Elsewhere there is no saved session to unlock into, which is said before bw is ever called.
+      expect(result.stderr).toContain("Saving a session requires macOS or Windows; export BW_SESSION")
+      expect(vault.calls()).toEqual([])
+    }
   })
 })
