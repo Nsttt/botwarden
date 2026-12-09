@@ -9,6 +9,7 @@ import { Discover } from "./discover.js"
 import { Doctor } from "./doctor.js"
 import { Env, parseAssignment } from "./env.js"
 import { Password } from "./password.js"
+import { Prompt } from "./prompt.js"
 import { Session } from "./session.js"
 
 const print = (value: unknown) => Console.log(JSON.stringify(value, null, 2))
@@ -199,6 +200,15 @@ const doctor = Command.make("doctor", {}, () => Doctor.doctor(packageJson.versio
   Command.withDescription("Check the setup without unlocking or prompting; safe to paste into an issue"),
 )
 
+// The subcommand, named in the unlock dialog so the user can tell what is asking for the vault.
+const invoked =
+  process.argv
+    .slice(2)
+    .filter((argument) => !argument.startsWith("-"))
+    .slice(0, 2)
+    .filter((word) => /^[a-z-]+$/.test(word))
+    .join(" ") || "botwarden"
+
 const root = Command.make("botwarden").pipe(
   Command.withDescription("Find, create, and use Bitwarden secrets without exposing them by default"),
   Command.withSubcommands([
@@ -216,12 +226,12 @@ const root = Command.make("botwarden").pipe(
     sync,
     doctor,
   ]),
-  Command.provideEffect(Bw.Credentials, () => Session.credentials),
+  Command.provideEffect(Bw.Credentials, () => Session.credentials(invoked)),
 )
 
 export const program = Command.runWith(root, { version: packageJson.version })(
   normalizeTrailingArguments(process.argv.slice(2)),
 ).pipe(
-  Effect.provide(Session.layer.pipe(Layer.provideMerge(BunServices.layer))),
+  Effect.provide(Layer.mergeAll(Session.layer, Prompt.layer).pipe(Layer.provideMerge(BunServices.layer))),
   Effect.catchTag("Failure", (error) => Console.error(`botwarden: ${error.message}`).pipe(Effect.andThen(exitWith(1)))),
 )

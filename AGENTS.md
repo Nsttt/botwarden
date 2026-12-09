@@ -8,7 +8,7 @@ Let a coding agent use credentials as freely as a trusted teammate would, withou
 
 Optimize, in order:
 
-1. **Human interruptions per task.** One `botwarden unlock` per session, zero prompts after it. A command never prompts or hangs.
+1. **Human interruptions per task.** At most one unlock dialog per session, and zero after it. A command never prompts in the terminal or hangs; a dialog gives up after two minutes.
 2. **Plaintext in the model's context.** Zero by default. Agents pass `bw://` references; revealing a value is always an explicit, named command.
 3. **Agent success on the first try.** One obvious command per goal, compact JSON, and errors that say what to do next.
 4. **Trustworthy writes.** Never lose, duplicate, or silently overwrite a credential.
@@ -31,6 +31,8 @@ src/main.ts                 entry point; release binaries are compiled from it
 src/cli.ts                  command table: flags -> module call -> JSON on stdout; no logic
 src/bw.ts                   the subprocess seam: bw / json / exec, privateInput, program, Failure, Credentials
 src/session.ts              where the session key comes from (BW_SESSION, saved store) and unlock/lock/status/sync
+src/prompt.ts               the native unlock dialog: detection, the dialogs, and their answers
+src/unlock.jxa              macOS dialog, run inline through osascript; unlock.win.ps1 is the Windows one
 src/keychain.jxa            macOS Keychain bridge, run inline through osascript; the key crosses stdin/stdout only
 src/credential.win.ps1      Windows counterpart: DPAPI-encrypted file, run inline through powershell
 scripts/build.ts            compiles the release archives and SHA256SUMS into dist/
@@ -53,7 +55,7 @@ These are security properties. Do not weaken them.
 1. Secrets never appear in argv, stdout (except `read` and `env resolve`), stderr, or error messages. Plaintext reaches bw only through `Bw.bw(args, { input })`, base64-encoded on stdin.
 2. bw's stdout never reaches an error. Any call that sends or reveals plaintext passes `failure: "..."`, which replaces bw's stderr with that fixed message. Only bw's fixed "locked" and "not logged in" strings are recognized.
 3. Writes run once, then the result is read back and compared. A failure after a write must say it is unverified and must not be retried. Never add automatic retries.
-4. Every bw call runs with `--nointeraction`. Never let bw prompt; only `unlock`, run by the user in a terminal, may.
+4. Every bw call runs with `--nointeraction`. Never let bw prompt; only `unlock`, run by the user in a terminal, may. A locked vault is unlocked through botwarden's own dialog (`src/prompt.ts`), at most once per command, and the master password reaches only the one `bw unlock --passwordenv` child. A declined dialog is final for that command.
 5. bw calls are slow, so batch: `find`, `inventory`, and a multi-reference env file each cost one `list items`.
 6. `run` and `env run` strip `BW_SESSION`, `BW_PASSWORD`, and Bitwarden API keys from the child's environment.
 7. On Windows, every program botwarden starts resolves through `PATH` only (`Bw.program`), never the current directory.

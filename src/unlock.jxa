@@ -1,0 +1,31 @@
+// Run only through Prompt's private capture. Shows the native unlock dialog and prints "ok:" followed
+// by the master password, or "cancel" when the user cancels or the dialog times out. The message and
+// timeout arrive as arguments; the password leaves only on stdout, to botwarden.
+// oxlint-disable-next-line no-unused-vars -- osascript calls run() as the script entry point
+function run(argv) {
+  var message = argv[0]
+  var seconds = Number(argv[1])
+  if (!message || !(seconds > 0)) throw new Error("Invalid prompt")
+  var app = Application.currentApplication()
+  app.includeStandardAdditions = true
+  // Bring the dialog in front of the agent's terminal or editor.
+  app.activate()
+  try {
+    var result = app.displayDialog(message, {
+      withTitle: "Unlock Bitwarden",
+      defaultAnswer: "",
+      hiddenAnswer: true,
+      buttons: ["Cancel", "Unlock"],
+      defaultButton: "Unlock",
+      cancelButton: "Cancel",
+      withIcon: "caution",
+      givingUpAfter: seconds,
+    })
+    if (result.gaveUp) return "cancel"
+    return "ok:" + result.textReturned
+  } catch (error) {
+    // -128 is the user pressing Cancel or Escape.
+    if (error.errorNumber === -128) return "cancel"
+    throw error
+  }
+}

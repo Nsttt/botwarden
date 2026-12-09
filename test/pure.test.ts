@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import { fileURLToPath } from "node:url"
-import { Bw } from "../src/bw.js"
 import { decodeTrailingArguments, normalizeTrailingArguments } from "../src/arguments.js"
 import { environmentOf, parseAssignment, renderEnv, resolveEnv } from "../src/env.js"
 import { Reference } from "../src/reference.js"
-import { Session } from "../src/session.js"
+import { Bw } from "../src/bw.js"
+import { Prompt } from "../src/prompt.js"
 
 const id = "11111111-1111-4111-8111-111111111111"
 
@@ -147,14 +147,47 @@ describe("trailing arguments", () => {
 
 describe("the Windows credential helper command", () => {
   test("runs the whole script as a block with its arguments, encoded as UTF-16LE base64", () => {
-    const encoded = Session.powershellCommand("param($a, $b)\n'x'", ["get", "dev.botwarden.cli"])
+    const encoded = Bw.powershellCommand("param($a, $b)\n'x'", ["get", "dev.botwarden.cli"])
     expect(Buffer.from(encoded, "base64").toString("utf16le")).toBe(
       "& {\nparam($a, $b)\n'x'\n} 'get' 'dev.botwarden.cli'",
     )
   })
 
   test("refuses an argument that could break out of its quotes", () => {
-    expect(() => Session.powershellCommand("", ["get", "x'; Remove-Item C:\\"])).toThrow()
+    expect(() => Bw.powershellCommand("", ["get", "x'; Remove-Item C:\\"])).toThrow()
+  })
+})
+
+describe("unlock dialog answers", () => {
+  const revealed = (answer: Prompt.Answer) =>
+    answer._tag === "Password" ? Redacted.value(answer.password) : answer._tag
+  test("the macOS and Windows helpers print ok:<password> or cancel", () => {
+    expect(revealed(Prompt.parseHelper("ok:pa ss:word\n", 0))).toBe("pa ss:word")
+    expect(revealed(Prompt.parseHelper("ok:trailing space \r\n", 0))).toBe("trailing space ")
+    expect(revealed(Prompt.parseHelper("cancel\n", 0))).toBe("Declined")
+    expect(revealed(Prompt.parseHelper("\uFEFFok:after-a-bom", 0))).toBe("after-a-bom")
+    expect(revealed(Prompt.parseHelper("ok:", 0))).toBe("Declined")
+    expect(revealed(Prompt.parseHelper("", 1))).toBe("Unavailable")
+    expect(revealed(Prompt.parseHelper("something else", 0))).toBe("Unavailable")
+  })
+
+  test("zenity and kdialog print the password, and exit 1 on cancel or 5 on timeout", () => {
+    expect(revealed(Prompt.parseDesktop("secret\n", 0))).toBe("secret")
+    expect(revealed(Prompt.parseDesktop("", 1))).toBe("Declined")
+    expect(revealed(Prompt.parseDesktop("", 5))).toBe("Declined")
+    expect(revealed(Prompt.parseDesktop("", 255))).toBe("Unavailable")
+  })
+
+  test("CI and BOTWARDEN_PROMPT=never disable the dialog", () => {
+    expect(Prompt.detect({ CI: "true" })).toBe("disabled")
+    expect(Prompt.detect({ BOTWARDEN_PROMPT: "never" })).toBe("disabled")
+  })
+
+  test("the message names the command and folder, and says the agent never sees the password", () => {
+    const text = Prompt.message({ command: "env run", folder: "my-app", retry: false })
+    expect(text).toContain('"botwarden env run" in my-app')
+    expect(text).toContain("the agent never sees it")
+    expect(Prompt.message({ command: "find", folder: "x", retry: true })).toContain("was not accepted")
   })
 })
 

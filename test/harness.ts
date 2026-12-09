@@ -19,6 +19,7 @@ process.env.PATH = fakePath
 delete process.env.BW_SESSION
 
 export const SESSION = "session-1"
+export const MASTER_PASSWORD = "master-SECRET-password"
 
 export const ids = {
   github: "11111111-1111-4111-8111-111111111111",
@@ -143,6 +144,7 @@ export const fakeVault = (change: (state: any) => void = () => {}): FakeVault =>
   const state = {
     loggedIn: true,
     session: SESSION,
+    masterPassword: MASTER_PASSWORD,
     counter: 1,
     lastSync: "2026-11-16T09:00:00.000Z",
     faults: {},
@@ -215,7 +217,15 @@ export const runCli = async (
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH"))
   const child = Bun.spawn(["bun", cli, ...args], {
     cwd: options.cwd ?? vault.directory,
-    env: { ...inherited, ...vault.env, ...options.env, PATH: fakePath, BW_SESSION: options.session ?? SESSION },
+    env: {
+      ...inherited,
+      ...vault.env,
+      // Never show a real unlock dialog from a test.
+      BOTWARDEN_PROMPT: "never",
+      ...options.env,
+      PATH: fakePath,
+      BW_SESSION: options.session ?? SESSION,
+    },
     stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
     stdout: "pipe",
     stderr: "pipe",

@@ -28,20 +28,19 @@ To teach an agent to use it, copy or symlink `skills/botwarden` into the agent's
 
 ## Unlock once
 
-Bitwarden opens a vault with your master password and hands back a session key. Run this yourself, in your own terminal:
+Bitwarden opens a vault with your master password and hands back a session key. When your agent runs a command and the vault is locked, botwarden shows a native dialog asking for your master password. It names the command and the folder it runs in, so you can tell what is asking. The password goes from the dialog to `bw unlock` and nowhere else; your agent never sees it.
 
-```sh
-botwarden unlock
-```
-
-`bw` asks for the master password; botwarden never sees it. The session key it returns is saved in macOS Keychain (on Windows, in a file under `%LOCALAPPDATA%` encrypted for your user with DPAPI), and every later command uses it. Your agent can then work without prompting you, until you end the session:
+The session key is then saved in macOS Keychain (on Windows, in a file under `%LOCALAPPDATA%` encrypted for your user with DPAPI), the command finishes, and every later command uses the saved session without asking again, until you end it:
 
 ```sh
 botwarden lock      # forget the saved session and lock the vault
 botwarden status    # is the vault unlocked, and where does the session come from?
+botwarden unlock    # unlock ahead of time, in your terminal or through the dialog
 ```
 
-When the vault is locked, commands fail with a message that tells the agent to ask you to run `botwarden unlock`. They never prompt, and they never hang.
+You see at most one dialog per command, with two more tries for a mistyped password. Cancel it, or leave it for two minutes, and the command fails with a message telling the agent not to retry and to ask you instead.
+
+The dialog is the standard macOS password dialog, a small Windows dialog, or `zenity`/`kdialog` on a Linux desktop. Where none can be shown (over SSH, in CI, or with `BOTWARDEN_PROMPT=never`), a locked vault fails with a message asking you to run `botwarden unlock` in your terminal. A session you export in `BW_SESSION` is never replaced by the dialog.
 
 On Linux, or in CI, set `BW_SESSION` instead. It takes priority over a saved session.
 

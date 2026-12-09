@@ -1,8 +1,10 @@
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { basename } from "node:path"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Bw } from "./bw.js"
 import credentialScript from "./credential.win.ps1" with { type: "text" }
 import keychainScript from "./keychain.jxa" with { type: "text" }
+import { Prompt } from "./prompt.js"
 
 // Bitwarden has no desktop approval and no scoped service accounts. A vault is unlocked
 // with the master password, which yields a session key. The user unlocks once in their own
@@ -84,17 +86,6 @@ export const keychainStore = (service = DEFAULT_SERVICE) =>
     args: ["-l", "JavaScript", "-e", keychainScript, operation, service, ACCOUNT],
   }))
 
-// Only fixed identifiers are spliced into the PowerShell command, never anything from a user or a vault.
-const identifier = /^[A-Za-z0-9._-]+$/
-
-// PowerShell takes an inline script with arguments only as a command string, so the script runs as
-// a script block invoked with its three arguments, encoded as UTF-16LE base64 to avoid any quoting.
-export const powershellCommand = (script: string, args: ReadonlyArray<string>) => {
-  if (!args.every((arg) => identifier.test(arg))) throw new Error("Invalid credential helper argument")
-  const invocation = `& {\n${script}\n} ${args.map((arg) => `'${arg}'`).join(" ")}`
-  return Buffer.from(invocation, "utf16le").toString("base64")
-}
-
 // The Windows counterpart: a file under %LOCALAPPDATA% encrypted with DPAPI for the current user
 // (credential.win.ps1). Any process running as that user can decrypt it, as with Keychain.
 export const dpapiStore = (service = DEFAULT_SERVICE) =>
@@ -106,7 +97,7 @@ export const dpapiStore = (service = DEFAULT_SERVICE) =>
       "-ExecutionPolicy",
       "Bypass",
       "-EncodedCommand",
-      powershellCommand(credentialScript, [operation, service, ACCOUNT]),
+      Bw.powershellCommand(credentialScript, [operation, service, ACCOUNT]),
     ],
   }))
 
@@ -125,21 +116,63 @@ export const layer = Layer.effect(SessionStore)(
   process.platform === "darwin" ? keychainStore() : Bw.windows ? dpapiStore() : Effect.succeed(environmentOnly),
 )
 
-// Priority: BW_SESSION in the environment, then the saved Keychain session, then none.
-// Resolved lazily and once, so commands that never call bw never touch Keychain.
-export const credentials = Effect.gen(function* () {
-  const store = yield* SessionStore
-  const environment = yield* Effect.cached(
-    Effect.gen(function* () {
-      const supplied = process.env.BW_SESSION
-      if (supplied) return { BW_SESSION: supplied }
-      const saved = yield* store.get
-      const none: Bw.Environment = {}
-      return saved === undefined ? none : { BW_SESSION: Redacted.value(saved) }
-    }),
-  )
-  return Bw.Credentials.of({ environment })
+export const DECLINED =
+  "The user declined to unlock Bitwarden, or the unlock dialog timed out; nothing was done. Do not retry on your own: ask the user whether to continue"
+export const REJECTED =
+  "The master password was not accepted after 3 attempts; nothing was unlocked. Do not retry on your own: ask the user how to continue"
+
+const ATTEMPTS = 3
+
+// Shows the unlock dialog, up to three times for a mistyped password, and returns a new session key.
+// Undefined means no dialog could be shown, so the caller falls back to asking for `botwarden unlock`.
+export const promptForSession = Effect.fn("Session.promptForSession")(function* (command: string) {
+  const { ask } = yield* Prompt.UnlockPrompt
+  if (ask === undefined) return undefined
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const answer = yield* ask({ command, folder: basename(process.cwd()), retry: attempt > 0 })
+    if (answer._tag === "Unavailable") return undefined
+    if (answer._tag === "Declined") return yield* fail(DECLINED)
+    const session = yield* Bw.unlockWithPassword(answer.password)
+    if (session !== undefined) return session
+  }
+  return yield* fail(REJECTED)
 })
+
+// Priority: BW_SESSION in the environment, then the saved session, then none. Resolved lazily and
+// once, so commands that never call bw never touch Keychain. When bw finds the vault locked, `unlock`
+// shows the dialog at most once per command, saves the new session, and every later call uses it.
+export const credentials = (command: string) =>
+  Effect.gen(function* () {
+    const store = yield* SessionStore
+    const context = yield* Effect.context<
+      SessionStore | Prompt.UnlockPrompt | ChildProcessSpawner.ChildProcessSpawner
+    >()
+    const initial = yield* Effect.cached(
+      Effect.gen(function* () {
+        const supplied = process.env.BW_SESSION
+        if (supplied) return { BW_SESSION: supplied }
+        const saved = yield* store.get
+        const none: Bw.Environment = {}
+        return saved === undefined ? none : { BW_SESSION: Redacted.value(saved) }
+      }),
+    )
+    let unlocked: Bw.Environment | undefined
+    const unlock = yield* Effect.cached(
+      Effect.gen(function* () {
+        // A session the user exported is theirs to replace; a saved one would be shadowed by it anyway.
+        if (process.env.BW_SESSION) return undefined
+        const session = yield* promptForSession(command)
+        if (session === undefined) return undefined
+        yield* remember(session)
+        unlocked = { BW_SESSION: Redacted.value(session) }
+        return unlocked
+      }).pipe(Effect.provideContext(context)),
+    )
+    return Bw.Credentials.of({
+      environment: Effect.suspend(() => (unlocked === undefined ? initial : Effect.succeed(unlocked))),
+      unlock,
+    })
+  })
 
 const Status = Schema.Struct({
   status: Schema.String,
@@ -188,12 +221,15 @@ export const unlock = Effect.fn("Session.unlock")(function* (options: UnlockOpti
   }
   const before = yield* reported.pipe(Bw.withCredentials({ BW_SESSION: undefined }))
   if (before.status === "unauthenticated") return yield* fail(Bw.LOGGED_OUT)
-  if (!options.interactive) {
+  if (options.interactive) return yield* remember(yield* parseSession(yield* Bw.unlockInteractively()))
+  // No terminal, so ask in the unlock dialog instead.
+  const session = yield* promptForSession("unlock")
+  if (session === undefined) {
     return yield* fail(
-      "botwarden unlock asks for the master password, so the user must run it in their own terminal. Ask them to; never ask for the password or supply it yourself",
+      "botwarden unlock asks for the master password, and no unlock dialog can be shown here, so the user must run it in their own terminal. Ask them to; never ask for the password or supply it yourself",
     )
   }
-  return yield* remember(yield* parseSession(yield* Bw.unlockInteractively()))
+  return yield* remember(session)
 })
 
 // Removes this Mac's saved session first, then locks the vault, which invalidates every session key.
@@ -211,6 +247,7 @@ export const status = Effect.gen(function* () {
   const store = yield* SessionStore
   const environment = yield* (yield* Bw.Credentials).environment
   const session = process.env.BW_SESSION ? "environment" : environment.BW_SESSION ? "saved" : "none"
+  const dialog = (yield* Prompt.UnlockPrompt).ask !== undefined
   const { status: vault, lastSync } = yield* reported
   return {
     vault,
@@ -223,7 +260,9 @@ export const status = Effect.gen(function* () {
           next:
             vault === "unauthenticated"
               ? "Run `bw login`, then `botwarden unlock`, in your own terminal"
-              : "Run `botwarden unlock` in your own terminal",
+              : dialog
+                ? "The next command that needs the vault shows an unlock dialog, or run `botwarden unlock`"
+                : "Run `botwarden unlock` in your own terminal",
         }),
   }
 })

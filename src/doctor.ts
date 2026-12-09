@@ -1,11 +1,12 @@
 import { Effect, Option, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Bw } from "./bw.js"
+import { Prompt } from "./prompt.js"
 
 const INSTALL_BW = "Install the Bitwarden CLI: https://bitwarden.com/help/cli/"
 const LOG_IN = "Bitwarden is not logged in. Run `bw login`, then `botwarden unlock`, in your own terminal."
 const UNLOCK =
-  "No session is in the environment. If commands report a locked vault, run `botwarden unlock` in your own terminal; `botwarden status` checks the saved session."
+  "No session is in the environment. A locked vault is unlocked through the unlock dialog, or with `botwarden unlock` in your own terminal; `botwarden status` checks the saved session."
 const STALE_SYNC = "The local vault copy is more than a week old. Run `botwarden sync` to pick up recent changes."
 
 const WEEK = 7 * 24 * 60 * 60 * 1000
@@ -57,6 +58,8 @@ export const doctor = (version: string) =>
       vault: status?.status ?? null,
       lastSync,
       session,
+      // Which dialog a locked vault would show; detected without showing one.
+      unlockDialog: Prompt.detect(),
       ...(notes.length === 0 ? {} : { notes }),
     }
   })
