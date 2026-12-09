@@ -184,10 +184,14 @@ describe("unlock dialog answers", () => {
   })
 
   test("the message names the command and folder, and says the agent never sees the password", () => {
-    const text = Prompt.message({ command: "env run", folder: "my-app", retry: false })
-    expect(text).toContain('"botwarden env run" in my-app')
-    expect(text).toContain("the agent never sees it")
-    expect(Prompt.message({ command: "find", folder: "x", retry: true })).toContain("was not accepted")
+    const first = Prompt.message({ command: "env run", folder: "my-app", retry: false })
+    expect(first.title).toBe("Unlock Bitwarden for an agent")
+    expect(first.detail).toContain("\u201Cbotwarden env run\u201D in my-app needs your vault")
+    expect(first.detail).toContain("The agent never sees your master password")
+    expect(first.detail).toContain("botwarden lock")
+    const retry = Prompt.message({ command: "find", folder: "my-app", retry: true })
+    expect(retry.title).toBe("Incorrect master password")
+    expect(retry.detail).toContain("\u201Cbotwarden find\u201D in my-app")
   })
 })
 

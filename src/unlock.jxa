@@ -1,31 +1,97 @@
-// Run only through Prompt's private capture. Shows the native unlock dialog and prints "ok:" followed
-// by the master password, or "cancel" when the user cancels or the dialog times out. The message and
-// timeout arrive as arguments; the password leaves only on stdout, to botwarden.
+// Run only through Prompt's private capture. Shows the unlock dialog, a standard macOS alert with a
+// secure password field, and prints "ok:" followed by the master password, or "cancel". The title
+// and detail arrive as arguments; the password leaves only on stdout, to botwarden. botwarden stops
+// this helper when the dialog times out, so it keeps no timer of its own.
+ObjC.import("AppKit")
+
+var nothing = function (value) {
+  return value === undefined || value === null || ObjC.unwrap(value) === undefined
+}
+
+// The Bitwarden app's icon when it is installed, otherwise the system lock icon; never the generic
+// script icon.
+function baseIcon() {
+  var workspace = $.NSWorkspace.sharedWorkspace
+  var bitwarden = workspace.URLForApplicationWithBundleIdentifier("com.bitwarden.desktop")
+  if (!nothing(bitwarden)) return workspace.iconForFile(bitwarden.path)
+  var lock = $.NSImage.alloc.initWithContentsOfFile(
+    "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/LockedIcon.icns",
+  )
+  return nothing(lock) ? undefined : lock
+}
+
+var rounded = function (rect, radius) {
+  return $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(rect, radius, radius)
+}
+
+// The icon with an "AI" badge in its corner, so the dialog reads as botwarden, an agent asking,
+// rather than the Bitwarden app itself. Drawn at run time; no altered logo ships with botwarden.
+function icon() {
+  var base = baseIcon()
+  if (base === undefined) return undefined
+  var size = 128
+  var image = $.NSImage.alloc.initWithSize($.NSMakeSize(size, size))
+  image.lockFocus
+  base.drawInRectFromRectOperationFraction(
+    $.NSMakeRect(0, 0, size, size),
+    $.NSZeroRect,
+    $.NSCompositingOperationSourceOver,
+    1,
+  )
+  // A violet pill in the bottom-right corner, ringed in white so it stands off the icon.
+  var badge = $.NSMakeRect(size - 66, 2, 62, 40)
+  $.NSColor.whiteColor.setFill
+  rounded($.NSInsetRect(badge, -3, -3), 23).fill
+  $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.49, 0.23, 0.93, 1).setFill
+  rounded(badge, 20).fill
+  // Keyed by the values of NSFontAttributeName and NSForegroundColorAttributeName, which JXA does not
+  // bridge, and filled one key at a time, as JXA does not bridge an array of these objects either.
+  var attributes = $.NSMutableDictionary.alloc.init
+  attributes.setObjectForKey($.NSFont.boldSystemFontOfSize(25), $("NSFont"))
+  attributes.setObjectForKey($.NSColor.whiteColor, $("NSColor"))
+  var label = $("AI")
+  var measured = label.sizeWithAttributes(attributes)
+  label.drawAtPointWithAttributes(
+    $.NSMakePoint(
+      badge.origin.x + (badge.size.width - measured.width) / 2,
+      badge.origin.y + (badge.size.height - measured.height) / 2,
+    ),
+    attributes,
+  )
+  image.unlockFocus
+  return image
+}
+
+function dialog(title, detail) {
+  var alert = $.NSAlert.alloc.init
+  alert.messageText = title
+  alert.informativeText = detail
+  var image = icon()
+  if (image !== undefined) alert.icon = image
+  // The first button answers Return; a button titled Cancel answers Escape.
+  alert.addButtonWithTitle("Unlock")
+  alert.addButtonWithTitle("Cancel")
+  var field = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 280, 24))
+  field.placeholderString = "Master password"
+  field.bezelStyle = $.NSTextFieldRoundedBezel
+  alert.accessoryView = field
+  alert.layout
+  alert.window.initialFirstResponder = field
+  // Stay above the agent's terminal or editor.
+  alert.window.level = $.NSFloatingWindowLevel
+  return { alert: alert, field: field }
+}
+
 // oxlint-disable-next-line no-unused-vars -- osascript calls run() as the script entry point
 function run(argv) {
-  var message = argv[0]
-  var seconds = Number(argv[1])
-  if (!message || !(seconds > 0)) throw new Error("Invalid prompt")
-  var app = Application.currentApplication()
-  app.includeStandardAdditions = true
-  // Bring the dialog in front of the agent's terminal or editor.
-  app.activate()
-  try {
-    var result = app.displayDialog(message, {
-      withTitle: "Unlock Bitwarden",
-      defaultAnswer: "",
-      hiddenAnswer: true,
-      buttons: ["Cancel", "Unlock"],
-      defaultButton: "Unlock",
-      cancelButton: "Cancel",
-      withIcon: "caution",
-      givingUpAfter: seconds,
-    })
-    if (result.gaveUp) return "cancel"
-    return "ok:" + result.textReturned
-  } catch (error) {
-    // -128 is the user pressing Cancel or Escape.
-    if (error.errorNumber === -128) return "cancel"
-    throw error
-  }
+  var title = argv[0]
+  var detail = argv[1]
+  if (!title || !detail) throw new Error("Invalid prompt")
+  var app = $.NSApplication.sharedApplication
+  // A dialog without a Dock icon or menu bar, brought to the front.
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+  var shown = dialog(title, detail)
+  app.activateIgnoringOtherApps(true)
+  if (shown.alert.runModal !== $.NSAlertFirstButtonReturn) return "cancel"
+  return "ok:" + ObjC.unwrap(shown.field.stringValue)
 }

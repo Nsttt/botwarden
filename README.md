@@ -40,7 +40,7 @@ botwarden unlock    # unlock ahead of time, in your terminal or through the dial
 
 You see at most one dialog per command, with two more tries for a mistyped password. Cancel it, or leave it for two minutes, and the command fails with a message telling the agent not to retry and to ask you instead.
 
-The dialog is the standard macOS password dialog, a small Windows dialog, or `zenity`/`kdialog` on a Linux desktop. Where none can be shown (over SSH, in CI, or with `BOTWARDEN_PROMPT=never`), a locked vault fails with a message asking you to run `botwarden unlock` in your terminal. A session you export in `BW_SESSION` is never replaced by the dialog.
+On macOS and Windows the dialog is a native window showing the Bitwarden icon (when the app is installed) with an "AI" badge, so you can tell an agent is asking rather than the Bitwarden app itself. On a Linux desktop it uses `zenity` or `kdialog`. Where none can be shown (over SSH, in CI, or with `BOTWARDEN_PROMPT=never`), a locked vault fails with a message asking you to run `botwarden unlock` in your terminal. A session you export in `BW_SESSION` is never replaced by the dialog.
 
 On Linux, or in CI, set `BW_SESSION` instead. It takes priority over a saved session.
 

@@ -26,6 +26,19 @@ jobs:
       # The real DPAPI session store, with a disposable fictional key. CI only: it touches the user's store.
       - if: runner.os == 'Windows'
         run: bun run test:keychain
+      # The unlock dialog's script, run for real but drawn to a PNG instead of shown. Proves it runs,
+      # and the artifact shows how it looks.
+      - if: runner.os == 'Windows'
+        name: Unlock dialog renders
+        shell: powershell
+        run: |
+          .\test\windows\render-dialog.ps1 -Out dialog-first.png
+          .\test\windows\render-dialog.ps1 -Out dialog-retry.png -Title 'Incorrect master password' -Detail 'Try again to let "botwarden find" in my-app use your vault, or cancel to stop it.'
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unlock-dialog
+          path: dialog-*.png
       # A compiled binary carries no source tree, so anything it loads from disk at run time is missing.
       # Compile one for this platform and run it from an empty folder, as a release would.
       - name: Compiled binary starts

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Redacted } from "effect"
+import { Context, Effect, Layer, Option, Redacted } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Bw } from "./bw.js"
 import macDialog from "./unlock.jxa" with { type: "text" }
@@ -49,14 +49,23 @@ export const detect = (env: Record<string, string | undefined> = process.env): K
   return "unavailable"
 }
 
-export const message = (request: Request) =>
-  [
-    request.retry
-      ? "That master password was not accepted. Try again."
-      : `An agent ran "botwarden ${request.command}" in ${request.folder} and needs your Bitwarden vault, which is locked.`,
-    "",
-    "Enter your master password to unlock it. It goes only to the Bitwarden CLI; the agent never sees it.",
-  ].join("\n")
+// What the dialog says: a short title, and a detail naming the command and folder that asked.
+export const message = (request: Request) => {
+  const asking = `\u201Cbotwarden ${request.command}\u201D in ${request.folder}`
+  return request.retry
+    ? {
+        title: "Incorrect master password",
+        detail: `Try again to let ${asking} use your vault, or cancel to stop it.`,
+      }
+    : {
+        title: "Unlock Bitwarden for an agent",
+        detail: [
+          `${asking} needs your vault. The agent never sees your master password.`,
+          "",
+          "The vault stays unlocked until you run \u201Cbotwarden lock\u201D.",
+        ].join("\n"),
+      }
+}
 
 const declined: Answer = { _tag: "Declined" }
 const unavailable: Answer = { _tag: "Unavailable" }
@@ -81,13 +90,12 @@ export const parseDesktop = (stdout: string, exitCode: number): Answer =>
 const markup = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
 const dialog = (kind: Kind, request: Request) => {
-  const text = message(request)
-  const seconds = String(TIMEOUT_SECONDS)
+  const { title, detail } = message(request)
   const quiet = { stdin: "ignore", stderr: "ignore" } as const
   switch (kind) {
     case "macos-dialog":
       return {
-        command: ChildProcess.make("osascript", ["-l", "JavaScript", "-e", macDialog, text, seconds], quiet),
+        command: ChildProcess.make("osascript", ["-l", "JavaScript", "-e", macDialog, title, detail], quiet),
         parse: parseHelper,
       }
     case "windows-dialog":
@@ -105,7 +113,7 @@ const dialog = (kind: Kind, request: Request) => {
           ],
           {
             ...quiet,
-            env: { BOTWARDEN_PROMPT_MESSAGE: text, BOTWARDEN_PROMPT_SECONDS: seconds },
+            env: { BOTWARDEN_PROMPT_TITLE: title, BOTWARDEN_PROMPT_DETAIL: detail },
             extendEnv: true,
           },
         ),
@@ -115,14 +123,18 @@ const dialog = (kind: Kind, request: Request) => {
       return {
         command: ChildProcess.make(
           "zenity",
-          ["--entry", "--hide-text", "--title=Unlock Bitwarden", `--text=${markup(text)}`, `--timeout=${seconds}`],
+          ["--entry", "--hide-text", "--title=Unlock Bitwarden", `--text=<b>${markup(title)}</b>\n\n${markup(detail)}`],
           quiet,
         ),
         parse: parseDesktop,
       }
     case "kdialog":
       return {
-        command: ChildProcess.make("kdialog", ["--title", "Unlock Bitwarden", "--password", text], quiet),
+        command: ChildProcess.make(
+          "kdialog",
+          ["--title", "Unlock Bitwarden", "--password", `${title}\n\n${detail}`],
+          quiet,
+        ),
         parse: parseDesktop,
       }
     default:
@@ -137,8 +149,10 @@ export const native = (kind: Kind = detect()) =>
       Effect.gen(function* () {
         const shown = dialog(kind, request)
         if (shown === undefined) return unavailable
-        const { stdout, exitCode } = yield* Bw.collect(shown.command)
-        return shown.parse(stdout, exitCode)
+        // Every dialog gives up after the same time; stopping its helper closes it.
+        const finished = yield* Bw.collect(shown.command).pipe(Effect.timeoutOption(`${TIMEOUT_SECONDS} seconds`))
+        if (Option.isNone(finished)) return declined
+        return shown.parse(finished.value.stdout, finished.value.exitCode)
       }).pipe(
         // A dialog that cannot start is the same as no dialog: fall back to `botwarden unlock`.
         Effect.catch(() => Effect.succeed(unavailable)),
