@@ -21,6 +21,7 @@
   ],
   "type": "module",
   "scripts": {
+    "build": "bun scripts/build.ts",
     "test": "bun test",
     "test:keychain": "BOTWARDEN_KEYCHAIN_TEST=1 bun test test/keychain.test.ts",
     "typecheck": "tsc --noEmit",

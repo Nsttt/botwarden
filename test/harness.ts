@@ -3,16 +3,18 @@ import { Effect, type FileSystem, type Path } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Bw } from "../src/bw.js"
 
 // Every test talks to the fake bw in test/fixtures/bin, never to a real vault or Keychain.
+// On Windows, PATH lookup finds its bw.cmd launcher instead of the extensionless script.
 const fixtureBin = fileURLToPath(new URL("./fixtures/bin", import.meta.url))
 export const cli = fileURLToPath(new URL("../bin/botwarden", import.meta.url))
+export const echo = fileURLToPath(new URL("./fixtures/echo.js", import.meta.url))
 
 process.env.BOTWARDEN_ORIGINAL_PATH ??= process.env.PATH ?? ""
-export const fakePath = `${fixtureBin}:${process.env.BOTWARDEN_ORIGINAL_PATH}`
+export const fakePath = `${fixtureBin}${delimiter}${process.env.BOTWARDEN_ORIGINAL_PATH}`
 process.env.PATH = fakePath
 delete process.env.BW_SESSION
 
@@ -209,9 +211,11 @@ export const runCli = async (
     readonly env?: Record<string, string>
   } = {},
 ): Promise<CliResult> => {
+  // Windows names the variable `Path`; drop every spelling so the child sees exactly one.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH"))
   const child = Bun.spawn(["bun", cli, ...args], {
     cwd: options.cwd ?? vault.directory,
-    env: { ...process.env, ...vault.env, ...options.env, PATH: fakePath, BW_SESSION: options.session ?? SESSION },
+    env: { ...inherited, ...vault.env, ...options.env, PATH: fakePath, BW_SESSION: options.session ?? SESSION },
     stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
     stdout: "pipe",
     stderr: "pipe",

@@ -19,7 +19,7 @@ const Status = Schema.Struct({
 // the account email, server URL, or anything from the vault.
 const local = (args: ReadonlyArray<string>) =>
   Bw.capture(
-    ChildProcess.make("bw", [...args, "--nointeraction"], {
+    ChildProcess.make(Bw.program("bw"), [...args, "--nointeraction"], {
       env: { BW_NOINTERACTION: "true" },
       extendEnv: true,
       stdin: "ignore",

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { fakeVault, ids, runCli } from "./harness.js"
+import { echo, fakeVault, ids, runCli } from "./harness.js"
 
 // These run the real entry point as a subprocess, against the fake bw.
 
@@ -73,9 +73,9 @@ describe("run", () => {
 
   test("returns the command's exit code and passes its flags through untouched", async () => {
     const vault = fakeVault()
-    const failed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "sh", "-c", "exit 7"])
+    const failed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "bun", "-e", "process.exit(7)"])
     expect(failed.exitCode).toBe(7)
-    const echoed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "echo", "--help", "--version", "-x"])
+    const echoed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "bun", echo, "--help", "--version", "-x"])
     expect(echoed.stdout).toBe("--help --version -x\n")
   })
 
@@ -135,7 +135,8 @@ describe("env files", () => {
     expect(readFileSync(output, "utf8")).toBe(
       '# service settings\nREGION=eu-west-1\nGH="gh-pass-SECRET-1"\nKEY="sk-openai-SECRET-3"\n',
     )
-    expect(statSync(output).mode & 0o777).toBe(0o600)
+    // Windows has no POSIX permission bits; the file inherits its folder's access control instead.
+    if (process.platform !== "win32") expect(statSync(output).mode & 0o777).toBe(0o600)
     // The template is untouched and still holds only references.
     expect(readFileSync(template, "utf8")).not.toContain("SECRET")
   })

@@ -45,6 +45,13 @@ const blocked = (stderr: string, session: boolean) =>
 
 const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
 
+export const windows = process.platform === "win32"
+
+// Windows looks in the current directory before PATH, so a planted bw.exe or powershell.exe in an
+// untrusted repository would run instead. Resolve through PATH only, and fail closed (the spawn
+// fails) when the program is missing. Elsewhere the OS already searches PATH alone.
+export const program = (name: string) => (windows ? (Bun.which(name) ?? `${name}-not-found-on-PATH`) : name)
+
 const requireBw = Effect.suspend(() => (Bun.which("bw") === null ? Effect.fail(fail(MISSING)) : Effect.void))
 
 const output = Effect.fn("output")(function* (command: ChildProcess.Command) {
@@ -70,10 +77,25 @@ export const capture = (command: ChildProcess.Command, message: string) =>
 
 export type Source = "clipboard" | "stdin"
 
+// Windows has no pbpaste. PowerShell writes the clipboard as UTF-8 without adding a newline.
+const clipboardCommand = () =>
+  windows
+    ? ChildProcess.make(
+        program("powershell"),
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $v = Get-Clipboard -Raw; if ($null -ne $v) { [Console]::Out.Write($v) }",
+        ],
+        { stdin: "ignore", stderr: "ignore" },
+      )
+    : ChildProcess.make("pbpaste", [], { stdin: "ignore", stderr: "ignore" })
+
 // Reads a secret from the clipboard or a pipe without displaying, echoing, or clearing it.
 export const privateInput = Effect.fn("privateInput")(function* (source: Source, noun: string, outcome: string) {
-  if (source === "clipboard" && process.platform !== "darwin") {
-    return yield* fail(`--clipboard requires macOS; use --stdin on other platforms; ${outcome}`)
+  if (source === "clipboard" && process.platform !== "darwin" && !windows) {
+    return yield* fail(`--clipboard requires macOS or Windows; use --stdin on other platforms; ${outcome}`)
   }
   if (source === "stdin" && process.stdin.isTTY) {
     return yield* fail(`Pipe the ${noun} to --stdin; interactive input is not supported; ${outcome}`)
@@ -81,7 +103,7 @@ export const privateInput = Effect.fn("privateInput")(function* (source: Source,
   const message = `Could not read the ${noun} (details suppressed); ${outcome}`
   const input =
     source === "clipboard"
-      ? yield* capture(ChildProcess.make("pbpaste", [], { stdin: "ignore", stderr: "ignore" }), message)
+      ? yield* capture(clipboardCommand(), message)
       : yield* Effect.tryPromise({ try: () => Bun.stdin.text(), catch: () => fail(message) })
   if (!input.trim()) return yield* fail(`The ${noun} input is empty; ${outcome}`)
   return input
@@ -105,7 +127,7 @@ export const bw = Effect.fn("bw")(
     yield* requireBw
     const authentication = yield* (yield* Credentials).environment
     const result = yield* output(
-      ChildProcess.make("bw", [...args, "--nointeraction"], {
+      ChildProcess.make(program("bw"), [...args, "--nointeraction"], {
         env: { ...authentication, BW_NOINTERACTION: "true" },
         extendEnv: true,
         stdin: options.input === undefined ? "ignore" : Stream.make(new TextEncoder().encode(options.input)),
@@ -143,7 +165,7 @@ export const unlockInteractively = Effect.fn("unlockInteractively")(
     yield* requireBw
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const handle = yield* spawner.spawn(
-      ChildProcess.make("bw", ["unlock", "--raw"], {
+      ChildProcess.make(program("bw"), ["unlock", "--raw"], {
         env: { BW_SESSION: undefined, BW_NOINTERACTION: undefined },
         extendEnv: true,
         stdin: "inherit",
@@ -160,16 +182,22 @@ export const unlockInteractively = Effect.fn("unlockInteractively")(
   Effect.mapError((error) => (error instanceof Failure ? error : fail("Failed to run the Bitwarden CLI"))),
 )
 
+// A bare command name resolves through PATH only, for the same reason as `program`. Unlike bw,
+// the user's command may legitimately be a path, which is used as given.
+const executable = (name: string) => (windows && !/[\\/]/.test(name) ? Bun.which(name) : name)
+
 // Runs the user's command attached to this terminal and returns its exit code.
 // The command receives the resolved secrets and none of Bitwarden's own credentials.
 export const exec = Effect.fn("exec")(
   function* (command: ReadonlyArray<string>, env: Environment) {
-    const [program, ...args] = command
-    if (program === undefined) return yield* fail("A command is required after --")
+    const [name, ...args] = command
+    if (name === undefined) return yield* fail("A command is required after --")
+    const resolved = executable(name)
+    if (resolved === null) return yield* fail(`Could not start the command: ${name}`)
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     return Number(
       yield* spawner.exitCode(
-        ChildProcess.make(program, args, {
+        ChildProcess.make(resolved, args, {
           env: { ...withoutBitwarden, ...env },
           extendEnv: true,
           stdin: "inherit",

@@ -83,7 +83,7 @@ Treat findings as candidates for review. Propose renames or changes, and only ma
 
 ## Access
 
-The user unlocks the vault once with `botwarden unlock`. The session key is saved in macOS Keychain and used by every later command.
+The user unlocks the vault once with `botwarden unlock`. The session key is saved in macOS Keychain (on Windows, a DPAPI-encrypted file) and used by every later command.
 
 - `botwarden status` reports whether the vault is unlocked and where the session comes from.
 - `botwarden lock` ends access. Run it only when the user asks.

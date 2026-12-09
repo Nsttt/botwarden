@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { decodeTrailingArguments, normalizeTrailingArguments } from "../src/arguments.js"
 import { environmentOf, parseAssignment, renderEnv, resolveEnv } from "../src/env.js"
 import { Reference } from "../src/reference.js"
+import { Session } from "../src/session.js"
 
 const id = "11111111-1111-4111-8111-111111111111"
 
@@ -139,5 +140,18 @@ describe("trailing arguments", () => {
 
   test("arguments without -- are left alone", () => {
     expect(normalizeTrailingArguments(["find", "github"])).toEqual(["find", "github"])
+  })
+})
+
+describe("the Windows credential helper command", () => {
+  test("runs the whole script as a block with its arguments, encoded as UTF-16LE base64", () => {
+    const encoded = Session.powershellCommand("param($a, $b)\n'x'", ["get", "dev.botwarden.cli"])
+    expect(Buffer.from(encoded, "base64").toString("utf16le")).toBe(
+      "& {\nparam($a, $b)\n'x'\n} 'get' 'dev.botwarden.cli'",
+    )
+  })
+
+  test("refuses an argument that could break out of its quotes", () => {
+    expect(() => Session.powershellCommand("", ["get", "x'; Remove-Item C:\\"])).toThrow()
   })
 })

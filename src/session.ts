@@ -1,12 +1,14 @@
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { fileURLToPath } from "node:url"
 import { Bw } from "./bw.js"
+import credentialScript from "./credential.win.ps1" with { type: "text" }
+import keychainScript from "./keychain.jxa" with { type: "text" }
 
 // Bitwarden has no desktop approval and no scoped service accounts. A vault is unlocked
 // with the master password, which yields a session key. The user unlocks once in their own
-// terminal; botwarden keeps that key in macOS Keychain so an agent never needs the password.
-// The key reaches the whole vault, so the trust boundary is this macOS user account.
+// terminal; botwarden keeps that key in macOS Keychain (on Windows, a DPAPI-encrypted file)
+// so an agent never needs the password. The key reaches the whole vault, so the trust
+// boundary is the operating-system user account.
 
 const { fail } = Bw
 
@@ -21,72 +23,106 @@ export class SessionStore extends Context.Service<
   }
 >()("botwarden/SessionStore") {}
 
-// One fixed Keychain identity holds the session key, via the native Security API (keychain.jxa.js).
-// The key crosses only stdin; it never reaches argv, a file, or diagnostics.
-export const keychainStore = (service = "dev.botwarden.cli") =>
+type Operation = "get" | "set" | "remove"
+
+const ACCOUNT = "bitwarden-session"
+const DEFAULT_SERVICE = "dev.botwarden.cli"
+
+// A store backed by a small platform helper with three operations: `get` prints the saved key
+// (nothing when none is saved), `set` replaces it with stdin, and `remove` deletes it.
+// The key crosses only stdin and stdout; it never reaches argv, a plain file, or diagnostics.
+const helperStore = (
+  storage: string,
+  name: string,
+  // What to try when the saved key cannot be read.
+  unreadable: string,
+  helper: (operation: Operation) => { readonly command: string; readonly args: ReadonlyArray<string> },
+) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
-    const keychain = (operation: "get" | "set" | "remove", message: string, session?: Redacted.Redacted<string>) =>
-      Bw.capture(
-        ChildProcess.make(
-          "osascript",
-          [
-            "-l",
-            "JavaScript",
-            fileURLToPath(new URL("./keychain.jxa.js", import.meta.url)),
-            operation,
-            service,
-            "bitwarden-session",
-          ],
-          {
-            stdin: session === undefined ? "ignore" : Stream.make(new TextEncoder().encode(Redacted.value(session))),
-            stderr: "ignore",
-          },
-        ),
+    const run = (operation: Operation, message: string, session?: Redacted.Redacted<string>) => {
+      const { command, args } = helper(operation)
+      return Bw.capture(
+        ChildProcess.make(command, args, {
+          stdin: session === undefined ? "ignore" : Stream.make(new TextEncoder().encode(Redacted.value(session))),
+          stderr: "ignore",
+        }),
         message,
       ).pipe(Effect.provideContext(context))
-    const get = keychain(
-      "get",
-      "Could not read the saved Bitwarden session; unlock the macOS Keychain, or set BW_SESSION",
-    ).pipe(
+    }
+    const get = run("get", `Could not read the saved Bitwarden session; ${unreadable}`).pipe(
       Effect.map((stored) => {
         const session = Bw.withoutLineEnding(stored)
         return session === "" ? undefined : Redacted.make(session)
       }),
     )
     return SessionStore.of({
-      storage: "macos-keychain",
+      storage,
       available: true,
       get,
       save: Effect.fn("SessionStore.save")(function* (session: Redacted.Redacted<string>) {
-        yield* keychain(
-          "set",
-          "Could not save the session to Keychain; the vault is unlocked but nothing was saved",
-          session,
-        )
+        yield* run("set", `Could not save the session to ${name}; the vault is unlocked but nothing was saved`, session)
         const stored = yield* get
         if (stored === undefined || Redacted.value(stored) !== Redacted.value(session)) {
-          return yield* fail("Keychain read-back did not match; run botwarden lock, then botwarden unlock again")
+          return yield* fail(`${name} read-back did not match; run botwarden lock, then botwarden unlock again`)
         }
       }),
       remove: Effect.gen(function* () {
-        yield* keychain("remove", "Could not remove the saved session from Keychain")
+        yield* run("remove", `Could not remove the saved session from ${name}`)
         if ((yield* get) !== undefined) return yield* fail("Could not verify removal of the saved session")
       }),
     })
   })
+
+// The helper scripts are imported as text and passed inline rather than as file paths, so a
+// compiled binary, which has no source tree beside it, carries them too. They hold no secrets.
+
+// One fixed Keychain identity holds the session key, via the native Security API (keychain.jxa).
+export const keychainStore = (service = DEFAULT_SERVICE) =>
+  helperStore("macos-keychain", "Keychain", "unlock the macOS Keychain, or set BW_SESSION", (operation) => ({
+    command: "osascript",
+    args: ["-l", "JavaScript", "-e", keychainScript, operation, service, ACCOUNT],
+  }))
+
+// Only fixed identifiers are spliced into the PowerShell command, never anything from a user or a vault.
+const identifier = /^[A-Za-z0-9._-]+$/
+
+// PowerShell takes an inline script with arguments only as a command string, so the script runs as
+// a script block invoked with its three arguments, encoded as UTF-16LE base64 to avoid any quoting.
+export const powershellCommand = (script: string, args: ReadonlyArray<string>) => {
+  if (!args.every((arg) => identifier.test(arg))) throw new Error("Invalid credential helper argument")
+  const invocation = `& {\n${script}\n} ${args.map((arg) => `'${arg}'`).join(" ")}`
+  return Buffer.from(invocation, "utf16le").toString("base64")
+}
+
+// The Windows counterpart: a file under %LOCALAPPDATA% encrypted with DPAPI for the current user
+// (credential.win.ps1). Any process running as that user can decrypt it, as with Keychain.
+export const dpapiStore = (service = DEFAULT_SERVICE) =>
+  helperStore("windows-dpapi", "Windows DPAPI store", "run botwarden unlock again, or set BW_SESSION", (operation) => ({
+    command: Bw.program("powershell"),
+    args: [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-EncodedCommand",
+      powershellCommand(credentialScript, [operation, service, ACCOUNT]),
+    ],
+  }))
+
+const UNSUPPORTED = "Saving a session requires macOS or Windows; export BW_SESSION on other platforms"
 
 // Other platforms have no saved session: BW_SESSION in the environment is the only source.
 const environmentOnly = SessionStore.of({
   storage: "environment",
   available: false,
   get: Effect.succeed(undefined),
-  save: () => Effect.fail(fail("Saving a session requires macOS Keychain; export BW_SESSION on other platforms")),
+  save: () => Effect.fail(fail(UNSUPPORTED)),
   remove: Effect.void,
 })
 
 export const layer = Layer.effect(SessionStore)(
-  process.platform === "darwin" ? keychainStore() : Effect.succeed(environmentOnly),
+  process.platform === "darwin" ? keychainStore() : Bw.windows ? dpapiStore() : Effect.succeed(environmentOnly),
 )
 
 // Priority: BW_SESSION in the environment, then the saved Keychain session, then none.
@@ -145,9 +181,7 @@ export interface UnlockOptions {
 
 export const unlock = Effect.fn("Session.unlock")(function* (options: UnlockOptions) {
   const store = yield* SessionStore
-  if (!store.available) {
-    return yield* fail("Saving a session requires macOS Keychain; export BW_SESSION on other platforms")
-  }
+  if (!store.available) return yield* fail(UNSUPPORTED)
   if (options.stdin) {
     const piped = yield* Bw.privateInput("stdin", "session key", "nothing was saved")
     return yield* remember(yield* parseSession(piped))

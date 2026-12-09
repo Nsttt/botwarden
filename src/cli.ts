@@ -27,7 +27,9 @@ const scopeFlags = {
 }
 
 const sourceFlags = {
-  clipboard: toggle("clipboard").pipe(Flag.withDescription("Read the macOS clipboard without printing or clearing it")),
+  clipboard: toggle("clipboard").pipe(
+    Flag.withDescription("Read the macOS or Windows clipboard without printing or clearing it"),
+  ),
   stdin: toggle("stdin").pipe(Flag.withDescription("Read piped stdin, never an argument")),
 }
 const source = ({ clipboard, stdin }: { readonly clipboard: boolean; readonly stdin: boolean }) =>
@@ -164,7 +166,8 @@ const env = Command.make("env").pipe(
   Command.withSubcommands([envWrite, envResolve, envRun]),
 )
 
-// Access: the user unlocks once in their own terminal; the session key is remembered in macOS Keychain.
+// Access: the user unlocks once in their own terminal; the session key is remembered
+// in macOS Keychain or, on Windows, a DPAPI-encrypted file.
 
 const unlock = Command.make(
   "unlock",
@@ -176,7 +179,7 @@ const unlock = Command.make(
   ({ stdin }) => Session.unlock({ stdin, interactive: process.stdin.isTTY === true }).pipe(Effect.flatMap(print)),
 ).pipe(
   Command.withDescription(
-    "Unlock the vault with your master password and remember the session in macOS Keychain; run it yourself in a terminal",
+    "Unlock the vault with your master password and remember the session in macOS Keychain (DPAPI on Windows); run it yourself in a terminal",
   ),
 )
 
