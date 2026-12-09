@@ -57,14 +57,7 @@ export const message = (request: Request) => {
         title: "Incorrect master password",
         detail: `Try again to let ${asking} use your vault, or cancel to stop it.`,
       }
-    : {
-        title: "Unlock Bitwarden for an agent",
-        detail: [
-          `${asking} needs your vault. The agent never sees your master password.`,
-          "",
-          "The vault stays unlocked until you run \u201Cbotwarden lock\u201D.",
-        ].join("\n"),
-      }
+    : { title: "Unlock Bitwarden for an agent", detail: `${asking} needs your vault.` }
 }
 
 const declined: Answer = { _tag: "Declined" }

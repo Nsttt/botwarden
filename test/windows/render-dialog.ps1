@@ -1,7 +1,7 @@
 # CI only (Windows): runs the real unlock dialog script, but draws the form to a PNG instead of
 # showing it, so the dialog's code is exercised and its look can be reviewed from the artifact.
 param([string]$Out = 'dialog.png', [string]$Title = 'Unlock Bitwarden for an agent',
-  [string]$Detail = "$([char]0x201C)botwarden find$([char]0x201D) in my-app needs your vault. The agent never sees your master password.`n`nThe vault stays unlocked until you run $([char]0x201C)botwarden lock$([char]0x201D).")
+  [string]$Detail = "$([char]0x201C)botwarden find$([char]0x201D) in my-app needs your vault.")
 $ErrorActionPreference = 'Stop'
 $script = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\src\unlock.win.ps1')
 $marker = '$result = $form.ShowDialog()'
