@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { fileURLToPath } from "node:url"
+import { Bw } from "../src/bw.js"
 import { decodeTrailingArguments, normalizeTrailingArguments } from "../src/arguments.js"
 import { environmentOf, parseAssignment, renderEnv, resolveEnv } from "../src/env.js"
 import { Reference } from "../src/reference.js"
@@ -153,5 +155,20 @@ describe("the Windows credential helper command", () => {
 
   test("refuses an argument that could break out of its quotes", () => {
     expect(() => Session.powershellCommand("", ["get", "x'; Remove-Item C:\\"])).toThrow()
+  })
+})
+
+describe("finding programs", () => {
+  test("follows PATH as it is now, not as the process started", () => {
+    const original = process.env.PATH
+    const fixtures = fileURLToPath(new URL("./fixtures/bin", import.meta.url))
+    try {
+      process.env.PATH = fixtures
+      expect(Bw.which("bw")).toStartWith(fixtures)
+      process.env.PATH = ""
+      expect(Bw.which("bw")).toBeNull()
+    } finally {
+      process.env.PATH = original
+    }
   })
 })

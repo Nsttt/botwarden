@@ -47,12 +47,16 @@ const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
 
 export const windows = process.platform === "win32"
 
+// Looks a program up on PATH as it is now. Bun.which on its own reads the PATH the process started
+// with, so it could approve one bw while the spawn, which reads the current PATH, runs another.
+export const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" })
+
 // Windows looks in the current directory before PATH, so a planted bw.exe or powershell.exe in an
 // untrusted repository would run instead. Resolve through PATH only, and fail closed (the spawn
 // fails) when the program is missing. Elsewhere the OS already searches PATH alone.
-export const program = (name: string) => (windows ? (Bun.which(name) ?? `${name}-not-found-on-PATH`) : name)
+export const program = (name: string) => (windows ? (which(name) ?? `${name}-not-found-on-PATH`) : name)
 
-const requireBw = Effect.suspend(() => (Bun.which("bw") === null ? Effect.fail(fail(MISSING)) : Effect.void))
+const requireBw = Effect.suspend(() => (which("bw") === null ? Effect.fail(fail(MISSING)) : Effect.void))
 
 const output = Effect.fn("output")(function* (command: ChildProcess.Command) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -184,7 +188,7 @@ export const unlockInteractively = Effect.fn("unlockInteractively")(
 
 // A bare command name resolves through PATH only, for the same reason as `program`. Unlike bw,
 // the user's command may legitimately be a path, which is used as given.
-const executable = (name: string) => (windows && !/[\\/]/.test(name) ? Bun.which(name) : name)
+const executable = (name: string) => (windows && !/[\\/]/.test(name) ? which(name) : name)
 
 // Runs the user's command attached to this terminal and returns its exit code.
 // The command receives the resolved secrets and none of Bitwarden's own credentials.
