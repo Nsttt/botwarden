@@ -90,3 +90,22 @@ jobs:
       - run: gh release upload "${{ needs.release-please.outputs.tag_name }}" dist/* --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Publishes the package to npm so `bun add -g botwarden` works. It ships the TypeScript source and
+  # runs under Bun, so there is nothing to build. Authenticates with npm trusted publishing (OIDC),
+  # which needs the trusted publisher configured on npmjs.com for this workflow file.
+  npm:
+    needs: [release-please, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm publish --access public
