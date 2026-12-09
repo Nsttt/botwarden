@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 (2026-12-09)
+
+
+### Features
+
+* add botwarden, a Bitwarden CLI wrapper for coding agents ([1088882](https://github.com/Nsttt/botwarden/commit/1088882fd105fb96ecc36201fa844976f69a6dff))
+
+
+### Documentation
+
+* add npx skills install line to README ([#3](https://github.com/Nsttt/botwarden/issues/3)) ([9facd1d](https://github.com/Nsttt/botwarden/commit/9facd1d45be63b9673fb8f15e5ddd0118b52e003))
