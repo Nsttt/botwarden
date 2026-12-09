@@ -4,3 +4,4 @@ node_modules
 !.env.tpl
 *.log
 .DS_Store
+dist

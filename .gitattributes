@@ -1,0 +1,5 @@
+# oxfmt --check expects LF. Without this, Windows checkouts (core.autocrlf=true,
+# the Git for Windows and windows-latest default) get CRLF and `bun run check` fails.
+* text=auto eol=lf
+# cmd.exe reads batch files line by line and expects CRLF.
+*.cmd text eol=crlf

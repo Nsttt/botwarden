@@ -33,6 +33,16 @@ const now = "2026-11-17T12:00:00.000Z"
 
 if (flags.has("--version")) {
   out("2026.1.0")
+} else if (command === "unlock" && flags.has("--passwordenv")) {
+  // The unlock dialog's path: the master password arrives in the named environment variable.
+  if (!flags.has("--nointeraction") || process.env.BW_NOINTERACTION !== "true") die("The fake bw was called interactively.")
+  if (!state.loggedIn) die("You are not logged in.")
+  const variable = argv[argv.indexOf("--passwordenv") + 1]
+  if (!variable || process.env[variable] !== state.masterPassword) die("Invalid master password.")
+  state.counter += 1
+  state.session = `session-${state.counter}`
+  save()
+  out(state.session)
 } else if (command === "unlock" && flags.has("--raw")) {
   // The real CLI prompts for the master password here; the fake grants a fresh session key.
   if (!state.loggedIn) die("You are not logged in.")

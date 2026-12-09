@@ -10,8 +10,10 @@ description: Use for any password, API key, token, credential, secret, or Bitwar
 ## Rules
 
 - Never print, log, summarize, or repeat secret values. Pass `bw://` references around instead.
-- Never ask the user for their master password, and never run `bw unlock`, `bw login`, or `botwarden unlock` yourself. Unlocking is the user's job, in their own terminal.
-- If a command says the vault is locked, the session is no longer valid, or Bitwarden is not logged in, stop and ask the user to run `botwarden unlock`. Then retry once.
+- Never ask the user for their master password in the conversation, and never run `bw unlock` or `bw login` yourself.
+- Just run the command you need. If the vault is locked, botwarden shows the user an unlock dialog and finishes the command once they unlock. Don't run `status` or `unlock` first.
+- If a command says the user declined to unlock, or the password was not accepted, stop and ask the user how to continue. Don't retry on your own: each retry would show the dialog again.
+- If a command says the vault is locked and no dialog could be shown, or Bitwarden is not logged in, stop and ask the user to run `botwarden unlock` (or `bw login`) in their own terminal. Then retry once.
 - Each call takes a few seconds. Batch a task's work into as few commands as possible: many queries in one `find`, many references in one env file run with `env run`.
 - Never retry a write that failed or reported "unverified". Run `find` first to check whether it already happened.
 - Don't run `bw list items` or `bw get item` yourself. They print every value in plaintext.
@@ -83,7 +85,7 @@ Treat findings as candidates for review. Propose renames or changes, and only ma
 
 ## Access
 
-The user unlocks the vault once with `botwarden unlock`. The session key is saved in macOS Keychain and used by every later command.
+The first command that finds the vault locked shows the user an unlock dialog. The session key is then saved in macOS Keychain (on Windows, a DPAPI-encrypted file) and used by every later command, with no more dialogs until the user locks the vault.
 
 - `botwarden status` reports whether the vault is unlocked and where the session comes from.
 - `botwarden lock` ends access. Run it only when the user asks.

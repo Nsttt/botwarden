@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { fakeVault, ids, runCli } from "./harness.js"
+import { echo, fakeVault, ids, runCli } from "./harness.js"
 
 // These run the real entry point as a subprocess, against the fake bw.
 
@@ -54,15 +54,16 @@ describe("run", () => {
         "--env",
         `KEY=${openai}`,
         "--",
-        ...printEnv("GH", "KEY", "BW_SESSION", "BW_CLIENTSECRET", "KEPT"),
+        ...printEnv("GH", "KEY", "BW_SESSION", "BW_PASSWORD", "BW_CLIENTSECRET", "KEPT"),
       ],
-      { env: { BW_CLIENTSECRET: "client-secret", KEPT: "kept" } },
+      { env: { BW_PASSWORD: "master-SECRET-password", BW_CLIENTSECRET: "client-secret", KEPT: "kept" } },
     )
     expect(result.exitCode).toBe(0)
     expect(JSON.parse(result.stdout)).toEqual({
       GH: "gh-pass-SECRET-1",
       KEY: "sk-openai-SECRET-3",
       BW_SESSION: null,
+      BW_PASSWORD: null,
       BW_CLIENTSECRET: null,
       KEPT: "kept",
     })
@@ -72,9 +73,9 @@ describe("run", () => {
 
   test("returns the command's exit code and passes its flags through untouched", async () => {
     const vault = fakeVault()
-    const failed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "sh", "-c", "exit 7"])
+    const failed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "bun", "-e", "process.exit(7)"])
     expect(failed.exitCode).toBe(7)
-    const echoed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "echo", "--help", "--version", "-x"])
+    const echoed = await runCli(vault, ["run", "--env", `GH=${github}`, "--", "bun", echo, "--help", "--version", "-x"])
     expect(echoed.stdout).toBe("--help --version -x\n")
   })
 
@@ -134,7 +135,8 @@ describe("env files", () => {
     expect(readFileSync(output, "utf8")).toBe(
       '# service settings\nREGION=eu-west-1\nGH="gh-pass-SECRET-1"\nKEY="sk-openai-SECRET-3"\n',
     )
-    expect(statSync(output).mode & 0o777).toBe(0o600)
+    // Windows has no POSIX permission bits; the file inherits its folder's access control instead.
+    if (process.platform !== "win32") expect(statSync(output).mode & 0o777).toBe(0o600)
     // The template is untouched and still holds only references.
     expect(readFileSync(template, "utf8")).not.toContain("SECRET")
   })
@@ -210,7 +212,13 @@ describe("a vault the agent cannot open", () => {
     })
     const result = await runCli(vault, ["unlock"])
     expect(result.exitCode).toBe(1)
-    expect(result.stderr).toContain("the user must run it in their own terminal")
-    expect(vault.calls().map(({ argv }) => argv.join(" "))).toEqual(["status --nointeraction"])
+    if (process.platform === "darwin" || process.platform === "win32") {
+      expect(result.stderr).toContain("the user must run it in their own terminal")
+      expect(vault.calls().map(({ argv }) => argv.join(" "))).toEqual(["status --nointeraction"])
+    } else {
+      // Elsewhere there is no saved session to unlock into, which is said before bw is ever called.
+      expect(result.stderr).toContain("Saving a session requires macOS or Windows; export BW_SESSION")
+      expect(vault.calls()).toEqual([])
+    }
   })
 })

@@ -3,8 +3,10 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { Bw } from "../src/bw.js"
 import { Discover } from "../src/discover.js"
+import { Create } from "../src/create.js"
+import { Prompt } from "../src/prompt.js"
 import { Session } from "../src/session.js"
-import { fakeVault, ids } from "./harness.js"
+import { fakeVault, ids, MASTER_PASSWORD } from "./harness.js"
 
 // An in-memory stand-in for macOS Keychain, so these tests never touch the real one.
 const memoryStore = (initial?: string) => {
@@ -28,20 +30,47 @@ const memoryStore = (initial?: string) => {
   return { service, reads, saved: () => (saved === undefined ? undefined : Redacted.value(saved)) }
 }
 
-// Runs an effect the way the CLI does: credentials come from the session store.
-const withStore = <A, E, R>(store: ReturnType<typeof memoryStore>, effect: Effect.Effect<A, E, R>): Promise<A> =>
+// A stand-in for the unlock dialog that answers from a script: a password, "cancel", or "unavailable".
+const scriptedPrompt = (answers: ReadonlyArray<string>) => {
+  const remaining = [...answers]
+  const asked: Array<Prompt.Request> = []
+  const service = Prompt.UnlockPrompt.of({
+    kind: "macos-dialog",
+    ask: (request) =>
+      Effect.sync((): Prompt.Answer => {
+        asked.push(request)
+        const next = remaining.shift() ?? "cancel"
+        if (next === "cancel") return { _tag: "Declined" }
+        if (next === "unavailable") return { _tag: "Unavailable" }
+        return { _tag: "Password", password: Redacted.make(next) }
+      }),
+  })
+  return { service, asked }
+}
+
+// Runs an effect the way the CLI does: credentials come from the session store, and a locked
+// vault asks the given prompt, which by default can never be shown.
+const withStore = <A, E, R>(
+  store: ReturnType<typeof memoryStore>,
+  effect: Effect.Effect<A, E, R>,
+  prompt: Prompt.UnlockPrompt["Service"] = Prompt.none,
+): Promise<A> =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const credentials = yield* Session.credentials
+      const credentials = yield* Session.credentials("find")
       return yield* effect.pipe(Effect.provideService(Bw.Credentials, credentials))
     }).pipe(
       Effect.provideService(Session.SessionStore, store.service),
+      Effect.provideService(Prompt.UnlockPrompt, prompt),
       Effect.provide(BunServices.layer),
     ) as Effect.Effect<A, E, never>,
   )
 
-const message = <A, R>(store: ReturnType<typeof memoryStore>, effect: Effect.Effect<A, Bw.Failure, R>) =>
-  withStore(store, Effect.flip(effect).pipe(Effect.map((error) => error.message)))
+const message = <A, R>(
+  store: ReturnType<typeof memoryStore>,
+  effect: Effect.Effect<A, Bw.Failure, R>,
+  prompt: Prompt.UnlockPrompt["Service"] = Prompt.none,
+) => withStore(store, Effect.flip(effect).pipe(Effect.map((error) => error.message)), prompt)
 
 afterEach(() => {
   delete process.env.BW_SESSION
@@ -185,5 +214,115 @@ describe("status, lock, and sync", () => {
     const vault = fakeVault()
     expect(await withStore(memoryStore("session-1"), Session.sync)).toEqual({ synced: true })
     expect(vault.state().lastSync).toBe("2026-11-17T12:00:00.000Z")
+  })
+})
+
+describe("the unlock dialog", () => {
+  const locked = () =>
+    fakeVault((state) => {
+      state.session = null
+    })
+  const unlockCalls = (vault: ReturnType<typeof fakeVault>) =>
+    vault.calls().filter(({ argv }) => argv[0] === "unlock" && argv.includes("--passwordenv"))
+
+  test("a locked vault asks once, unlocks, saves the session, and finishes the command", async () => {
+    const vault = locked()
+    const store = memoryStore()
+    const prompt = scriptedPrompt([MASTER_PASSWORD])
+    const found = await withStore(store, Discover.find(["deploy"]), prompt.service)
+    expect(found.matches).toEqual([{ ref: `bw://${ids.notes}/notes`, title: "Deploy Notes", kind: "secure-note" }])
+    expect(prompt.asked).toEqual([{ command: "find", folder: expect.any(String), retry: false }])
+    expect(store.saved()).toBe("session-2")
+    // The password travels in the environment of one bw call, never in argv or the call log.
+    expect(unlockCalls(vault)).toHaveLength(1)
+    expect(vault.log()).not.toContain(MASTER_PASSWORD)
+    expect(JSON.stringify(found)).not.toContain("SECRET")
+  })
+
+  test("a mistyped password asks again, saying so", async () => {
+    locked()
+    const store = memoryStore()
+    const prompt = scriptedPrompt(["wrong-SECRET-guess", MASTER_PASSWORD])
+    await withStore(store, Discover.find(["deploy"]), prompt.service)
+    expect(prompt.asked.map(({ retry }) => retry)).toEqual([false, true])
+    expect(store.saved()).toBe("session-2")
+  })
+
+  test("three wrong passwords stop, and nothing is saved", async () => {
+    const vault = locked()
+    const store = memoryStore()
+    const prompt = scriptedPrompt(["a", "b", "c", MASTER_PASSWORD])
+    const refusal = await message(store, Discover.find(["deploy"]), prompt.service)
+    expect(refusal).toBe(Session.REJECTED)
+    expect(prompt.asked).toHaveLength(3)
+    expect(unlockCalls(vault)).toHaveLength(3)
+    expect(store.saved()).toBeUndefined()
+  })
+
+  test("a cancelled dialog fails the command, tells the agent not to retry, and unlocks nothing", async () => {
+    const vault = locked()
+    const store = memoryStore()
+    const refusal = await message(store, Discover.find(["deploy"]), scriptedPrompt(["cancel"]).service)
+    expect(refusal).toBe(Session.DECLINED)
+    expect(refusal).toContain("Do not retry")
+    expect(unlockCalls(vault)).toHaveLength(0)
+    expect(store.saved()).toBeUndefined()
+  })
+
+  test("without a screen it falls back to asking for botwarden unlock", async () => {
+    locked()
+    const refusal = await message(memoryStore(), Discover.find(["deploy"]), scriptedPrompt(["unavailable"]).service)
+    expect(refusal).toBe(Bw.LOCKED)
+  })
+
+  test("a session exported in BW_SESSION is never replaced by the dialog", async () => {
+    locked()
+    process.env.BW_SESSION = "an-exported-session"
+    const prompt = scriptedPrompt([MASTER_PASSWORD])
+    const refusal = await message(memoryStore(), Discover.find(["deploy"]), prompt.service)
+    expect(refusal).toBe(Bw.STALE)
+    expect(prompt.asked).toHaveLength(0)
+  })
+
+  test("a saved session that stopped working asks too", async () => {
+    locked()
+    const store = memoryStore("an-old-session")
+    const prompt = scriptedPrompt([MASTER_PASSWORD])
+    await withStore(store, Discover.find(["deploy"]), prompt.service)
+    expect(prompt.asked).toHaveLength(1)
+    expect(store.saved()).toBe("session-2")
+  })
+
+  test("a command that calls bw several times asks at most once", async () => {
+    locked()
+    const prompt = scriptedPrompt([MASTER_PASSWORD, MASTER_PASSWORD])
+    await withStore(memoryStore(), Effect.all([Discover.find(["deploy"]), Discover.inventory()]), prompt.service)
+    expect(prompt.asked).toHaveLength(1)
+    const declined = scriptedPrompt(["cancel", MASTER_PASSWORD])
+    await message(memoryStore(), Effect.all([Discover.find(["deploy"]), Discover.inventory()]), declined.service)
+    expect(declined.asked).toHaveLength(1)
+  })
+
+  test("a write against a locked vault unlocks first and creates exactly once", async () => {
+    const vault = locked()
+    const before = vault.state().items.length
+    const receipt = await withStore(
+      memoryStore(),
+      Create.storeApiCredential({ title: "Fresh API Key" }, Redacted.make("sk-fresh-SECRET")),
+      scriptedPrompt([MASTER_PASSWORD]).service,
+    )
+    expect(receipt.verified).toBe(true)
+    expect(vault.state().items).toHaveLength(before + 1)
+    expect(vault.calls().filter(({ argv }) => argv[0] === "create")).toHaveLength(1)
+  })
+
+  test("botwarden unlock without a terminal uses the dialog", async () => {
+    locked()
+    const store = memoryStore()
+    const prompt = scriptedPrompt([MASTER_PASSWORD])
+    const result = await withStore(store, Session.unlock({ stdin: false, interactive: false }), prompt.service)
+    expect(result).toMatchObject({ unlocked: true, verified: true })
+    expect(prompt.asked[0]?.command).toBe("unlock")
+    expect(store.saved()).toBe("session-2")
   })
 })
