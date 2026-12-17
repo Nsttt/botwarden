@@ -22,18 +22,27 @@ describe.skipIf(!enabled || store === undefined)(store?.name ?? "saved session s
         const saved = yield* store!.make("dev.botwarden.test")
         yield* saved.remove
         const empty = yield* saved.get
+        expect(yield* saved.fingerprint).toBeUndefined()
         yield* saved.save(Redacted.make(first))
         const stored = yield* saved.get
+        expect(yield* saved.fingerprint).toBe(Session.fingerprint(Redacted.make(first)))
+        yield* saved.grant("folder-one")
+        yield* saved.grant("folder-two")
+        expect(yield* saved.grants).toEqual(["folder-one", "folder-two"])
         yield* saved.save(Redacted.make(second))
         const replaced = yield* saved.get
+        expect(yield* saved.grants).toEqual([])
+        expect(yield* saved.fingerprint).toBe(Session.fingerprint(Redacted.make(second)))
+        yield* saved.grant("folder-three")
         yield* saved.remove
         const removed = yield* saved.get
+        expect(yield* saved.grants).toEqual([])
         const reveal = (value: Redacted.Redacted<string> | undefined) =>
           value === undefined ? undefined : Redacted.value(value)
         return [reveal(empty), reveal(stored), reveal(replaced), reveal(removed)]
       }).pipe(Effect.provide(BunServices.layer)),
     )
     expect(result).toEqual([undefined, first, second, undefined])
-    // About nine helper runs. Each starts powershell.exe on Windows, which takes about a second on CI.
-  }, 60_000)
+    // Each helper starts powershell.exe on Windows, which takes about a second on CI.
+  }, 90_000)
 })

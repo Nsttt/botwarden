@@ -1,5 +1,6 @@
 import { BunServices } from "@effect/platform-bun"
 import { afterEach, describe, expect, test } from "bun:test"
+import { realpathSync } from "node:fs"
 import { Effect, Redacted } from "effect"
 import { Bw } from "../src/bw.js"
 import { Discover } from "../src/discover.js"
@@ -11,31 +12,49 @@ import { fakeVault, ids, MASTER_PASSWORD } from "./harness.js"
 // An in-memory stand-in for macOS Keychain, so these tests never touch the real one.
 const memoryStore = (initial?: string) => {
   let saved = initial === undefined ? undefined : Redacted.make(initial)
-  const reads = { count: 0 }
+  const reads = { count: 0, checks: 0 }
+  const grants = new Set<string>()
   const service = Session.SessionStore.of({
     storage: "memory",
     available: true,
+    fingerprint: Effect.sync(() => {
+      reads.checks += 1
+      return saved && Session.fingerprint(saved)
+    }),
+    grants: Effect.sync(() => [...grants]),
+    grant: (marker) =>
+      Effect.sync(() => {
+        grants.add(marker)
+      }),
     get: Effect.sync(() => {
       reads.count += 1
       return saved
     }),
     save: (session) =>
       Effect.sync(() => {
+        grants.clear()
         saved = session
       }),
     remove: Effect.sync(() => {
+      grants.clear()
       saved = undefined
     }),
   })
-  return { service, reads, saved: () => (saved === undefined ? undefined : Redacted.value(saved)) }
+  return { service, reads, grants, saved: () => (saved === undefined ? undefined : Redacted.value(saved)) }
 }
 
 // A stand-in for the unlock dialog that answers from a script: a password, "cancel", or "unavailable".
-const scriptedPrompt = (answers: ReadonlyArray<string>) => {
+const scriptedPrompt = (answers: ReadonlyArray<string>, decision: Prompt.Approval = "once") => {
+  const approvals: Array<Prompt.AccessRequest> = []
   const remaining = [...answers]
   const asked: Array<Prompt.Request> = []
   const service = Prompt.UnlockPrompt.of({
     kind: "macos-dialog",
+    approve: (request) =>
+      Effect.sync(() => {
+        approvals.push(request)
+        return decision
+      }),
     ask: (request) =>
       Effect.sync((): Prompt.Answer => {
         asked.push(request)
@@ -45,7 +64,7 @@ const scriptedPrompt = (answers: ReadonlyArray<string>) => {
         return { _tag: "Password", password: Redacted.make(next) }
       }),
   })
-  return { service, asked }
+  return { service, asked, approvals }
 }
 
 // Runs an effect the way the CLI does: credentials come from the session store, and a locked
@@ -96,13 +115,13 @@ describe("unlock", () => {
     expect(vault.log().match(/session-2/g)).toHaveLength(2)
   })
 
-  test("the saved session then authorizes later commands", async () => {
+  test("the saved session needs approval for later commands", async () => {
     fakeVault((state) => {
       state.session = null
     })
     const store = memoryStore()
     await withStore(store, Session.unlock({ stdin: false, interactive: true }))
-    const found = await withStore(store, Discover.find(["deploy"]))
+    const found = await withStore(store, Discover.find(["deploy"]), scriptedPrompt([]).service)
     expect(found.matches).toEqual([{ ref: `bw://${ids.notes}/notes`, title: "Deploy Notes", kind: "secure-note" }])
   })
 
@@ -163,29 +182,128 @@ describe("credentials", () => {
     const store = memoryStore("a-stale-saved-session")
     const found = await withStore(store, Discover.find(["deploy"]))
     expect(found.matches).toHaveLength(1)
-    expect(store.reads.count).toBe(0)
+    expect(store.reads).toEqual({ count: 0, checks: 0 })
   })
 
   test("the store is read at most once per command, and not at all when bw is never called", async () => {
     fakeVault()
     const store = memoryStore("session-1")
     await withStore(store, Effect.void)
-    expect(store.reads.count).toBe(0)
-    await withStore(store, Effect.all([Discover.find(["deploy"]), Discover.find(["github"])]))
+    expect(store.reads).toEqual({ count: 0, checks: 0 })
+    await withStore(
+      store,
+      Effect.all([Discover.find(["deploy"]), Discover.find(["github"])]),
+      scriptedPrompt([]).service,
+    )
     expect(store.reads.count).toBe(1)
   })
 
   test("a saved session that stopped working is reported as stale", async () => {
     fakeVault()
     const store = memoryStore("an-old-session")
-    expect(await message(store, Discover.find(["deploy"]))).toBe(Bw.STALE)
+    expect(
+      await message(store, Discover.find(["deploy"]), { ...Prompt.none, approve: () => Effect.succeed("once") }),
+    ).toBe(Bw.STALE)
+  })
+})
+
+describe("saved session approval", () => {
+  test("denial, timeout or no dialog stops before releasing the key or calling bw", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    for (const decision of ["denied", "unavailable"] as const) {
+      const prompt = scriptedPrompt([MASTER_PASSWORD], decision)
+      const error = await message(store, Discover.find(["SECRET"]), prompt.service)
+      expect(error).toBe(decision === "denied" ? Session.DENIED : Session.UNAVAILABLE)
+      expect(error).not.toContain("SECRET")
+      expect(prompt.approvals).toEqual([{ command: "find", folder: realpathSync.native(process.cwd()) }])
+      expect(prompt.asked).toHaveLength(0)
+    }
+    expect(await message(store, Session.sync)).toBe(Session.UNAVAILABLE)
+    expect(store.reads.count).toBe(0)
+    expect(store.grants.size).toBe(0)
+    expect(vault.calls()).toEqual([])
+  })
+
+  test("allow once covers creation and verification, then expires", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    const prompt = scriptedPrompt([])
+    const receipt = await withStore(
+      store,
+      Create.storeApiCredential({ title: "Test" }, Redacted.make("new-SECRET")),
+      prompt.service,
+    )
+    expect(receipt.verified).toBe(true)
+    expect(JSON.stringify(receipt)).not.toContain("SECRET")
+    expect(prompt.approvals).toHaveLength(1)
+    expect(await message(store, Session.sync, scriptedPrompt([], "denied").service)).toBe(Session.DENIED)
+    expect(vault.calls().map(({ argv }) => argv)).toEqual([
+      ["list", "items", "--nointeraction"],
+      ["create", "item", "--nointeraction"],
+      ["get", "item", receipt.id, "--nointeraction"],
+    ])
+  })
+
+  test("allow for session persists across commands in this folder only and ends on lock", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    const prompt = scriptedPrompt([], "session")
+    await withStore(store, Discover.find(["deploy"]), prompt.service)
+    await withStore(store, Session.sync)
+    expect(prompt.approvals).toHaveLength(1)
+    const cwd = process.cwd()
+    try {
+      process.chdir(vault.directory)
+      expect(await message(store, Session.sync)).toBe(Session.UNAVAILABLE)
+    } finally {
+      process.chdir(cwd)
+    }
+    await withStore(store, Session.lock)
+    expect(store.grants.size).toBe(0)
+    expect(vault.calls().map(({ argv }) => argv[0])).toEqual(["list", "sync", "lock"])
+  })
+
+  test("a grant cannot carry over to another key, even if the old approval survives", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    await withStore(store, Session.sync, scriptedPrompt([], "session").service)
+    const replacement = memoryStore("session-2")
+    for (const marker of store.grants) replacement.grants.add(marker)
+    expect(await message(replacement, Session.sync)).toBe(Session.UNAVAILABLE)
+    expect(vault.calls()).toHaveLength(1)
+  })
+
+  test("a key replaced during the dialog cannot use that approval", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    const error = await message(store, Session.sync, {
+      ...Prompt.none,
+      approve: () => store.service.save(Redacted.make("replacement-SECRET")).pipe(Effect.as("session" as const)),
+    })
+    expect(error).toContain("changed during approval")
+    expect(error).not.toContain("SECRET")
+    expect(store.grants.size).toBe(0)
+    expect(vault.calls()).toEqual([])
+  })
+
+  test("status never asks for approval or passes a pending key to bw", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    const prompt = scriptedPrompt([])
+    expect(await withStore(store, Session.status, prompt.service)).toMatchObject({ vault: "unknown", session: "saved" })
+    expect(prompt.approvals).toEqual([])
+    expect(store.reads.count).toBe(0)
+    expect(vault.calls()).toEqual([{ argv: ["status", "--nointeraction"], session: null }])
   })
 })
 
 describe("status, lock, and sync", () => {
   test("status reports the vault state and session source, and nothing about the account", async () => {
     fakeVault()
-    const unlocked = await withStore(memoryStore("session-1"), Session.status)
+    const store = memoryStore("session-1")
+    await withStore(store, Discover.find(["deploy"]), scriptedPrompt([], "session").service)
+    const unlocked = await withStore(store, Session.status)
     expect(unlocked).toEqual({
       vault: "unlocked",
       session: "saved",
@@ -212,7 +330,9 @@ describe("status, lock, and sync", () => {
 
   test("sync pulls the latest vault", async () => {
     const vault = fakeVault()
-    expect(await withStore(memoryStore("session-1"), Session.sync)).toEqual({ synced: true })
+    expect(await withStore(memoryStore("session-1"), Session.sync, scriptedPrompt([]).service)).toEqual({
+      synced: true,
+    })
     expect(vault.state().lastSync).toBe("2026-11-17T12:00:00.000Z")
   })
 })

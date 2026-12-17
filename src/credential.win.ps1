@@ -1,9 +1,9 @@
 # Run only through Session's private capture. Windows counterpart of keychain.jxa.js, with the
-# same three operations: the session key is encrypted with DPAPI (CurrentUser scope) into a file
+# same operations: the session key is encrypted with DPAPI (CurrentUser scope) into a file
 # under %LOCALAPPDATA%. The key crosses stdin and stdout only, never argv.
 param([string]$Action, [string]$Service, [string]$Account)
 $ErrorActionPreference = 'Stop'
-if (-not $Service -or -not $Account -or @('get', 'set', 'remove') -notcontains $Action) {
+if (-not $Service -or -not $Account -or @('get', 'fingerprint', 'set', 'remove') -notcontains $Action) {
   throw 'Invalid credential operation'
 }
 Add-Type -AssemblyName System.Security
@@ -12,10 +12,16 @@ $file = Join-Path $dir ($Account + '.dpapi')
 $entropy = [Text.Encoding]::UTF8.GetBytes($Service + '/' + $Account)
 $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
 switch ($Action) {
-  'get' {
+  { $_ -eq 'get' -or $_ -eq 'fingerprint' } {
     # No output means nothing is saved; a stored session key is never empty.
     if (Test-Path -LiteralPath $file) {
       $plain = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file), $entropy, $scope)
+      if ($Action -eq 'fingerprint') {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { [Console]::Out.Write([Convert]::ToBase64String($sha.ComputeHash($plain))) }
+        finally { $sha.Dispose() }
+        return
+      }
       $out = [Console]::OpenStandardOutput()
       $out.Write($plain, 0, $plain.Length)
       $out.Flush()

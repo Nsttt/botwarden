@@ -33,6 +33,7 @@ jobs:
         shell: powershell
         run: |
           .\test\windows\render-dialog.ps1 -Out dialog-first.png
+          .\test\windows\render-dialog.ps1 -Approval -Out dialog-approval.png -Title 'Allow Botwarden to access your vault?' -Detail "Command: botwarden find`nFolder: C:\work\my-app`n`nAllow once covers this command. Allow for session covers all Botwarden commands in this folder until you lock or replace the session."
           .\test\windows\render-dialog.ps1 -Out dialog-retry.png -Title 'Incorrect master password' -Detail 'Try again to let "botwarden find" in my-app use your vault, or cancel to stop it.'
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4

@@ -11,8 +11,8 @@ description: Use for any password, API key, token, credential, secret, or Bitwar
 
 - Never print, log, summarize, or repeat secret values. Pass `bw://` references around instead.
 - Never ask the user for their master password in the conversation, and never run `bw unlock` or `bw login` yourself.
-- Just run the command you need. If the vault is locked, botwarden shows the user an unlock dialog and finishes the command once they unlock. Don't run `status` or `unlock` first.
-- If a command says the user declined to unlock, or the password was not accepted, stop and ask the user how to continue. Don't retry on your own: each retry would show the dialog again.
+- Just run the command you need. Botwarden may ask the user to approve access or unlock a locked vault. Don't run `status` or `unlock` first.
+- If approval is denied, unavailable or times out, the user cancels unlock, or the password is rejected, stop and ask the user how to continue. Never retry on your own or try to bypass approval by changing folders, reading the session store or using raw `bw`.
 - If a command says the vault is locked and no dialog could be shown, or Bitwarden is not logged in, stop and ask the user to run `botwarden unlock` (or `bw login`) in their own terminal. Then retry once.
 - Each call takes a few seconds. Batch a task's work into as few commands as possible: many queries in one `find`, many references in one env file run with `env run`.
 - Never retry a write that failed or reported "unverified". Run `find` first to check whether it already happened.
@@ -85,11 +85,11 @@ Treat findings as candidates for review. Propose renames or changes, and only ma
 
 ## Access
 
-The first command that finds the vault locked shows the user an unlock dialog. The session key is then saved in macOS Keychain (on Windows, a DPAPI-encrypted file) and used by every later command, with no more dialogs until the user locks the vault.
+On macOS and Windows the user can deny a saved session request, allow one command, or allow all Botwarden commands in this exact folder until the session is locked or replaced. A locked vault asks the user for their master password through the unlock dialog. Unlocking covers that command only. Batch related queries to minimize interruptions.
 
-- `botwarden status` reports whether the vault is unlocked and where the session comes from.
+- `botwarden status` never asks for approval. A saved session with vault state `unknown` needs approval in this folder.
 - `botwarden lock` ends access. Run it only when the user asks.
-- `BW_SESSION` in the environment overrides the saved session (Linux, CI).
+- `BW_SESSION` in the environment overrides the saved session for unattended use (Linux, CI). Never request a session key in chat.
 - The session reaches the user's whole vault, not a subset. Read only what the task needs.
 
 ## Item conventions

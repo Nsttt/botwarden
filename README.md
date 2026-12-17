@@ -33,23 +33,25 @@ bun install
 bun link          # puts `botwarden` on your PATH
 ```
 
-## Unlock once
+## Unlock and approve access
 
-Bitwarden opens a vault with your master password and hands back a session key. When your agent runs a command and the vault is locked, botwarden shows a native dialog asking for your master password. It names the command and the folder it runs in, so you can tell what is asking. The password goes from the dialog to `bw unlock` and nowhere else; your agent never sees it.
+On macOS and Windows, when an agent needs a saved Bitwarden session, Botwarden shows the command name and the full working folder. The approval dialog has no password field. It leaves out arguments such as item names, search terms and child commands.
 
-The session key is then saved in macOS Keychain (on Windows, in a file under `%LOCALAPPDATA%` encrypted for your user with DPAPI), the command finishes, and every later command uses the saved session without asking again, until you end it:
+- **Deny** stops the command. Closing the dialog or waiting two minutes also stops it.
+- **Allow once** covers this command, including any calls needed to verify a write.
+- **Allow for session** lets any Botwarden command in this exact folder use the saved session, including reads and writes by other agents. Other folders need their own approval. Locking or replacing the session clears approvals.
+
+If the vault is locked, Botwarden asks for your master password in a separate unlock dialog. Both dialogs show an AI badge on the Bitwarden or lock icon. You get two more tries for a mistyped password. Unlocking authorizes the command that asked. The password goes to `bw unlock` and the agent never sees it. Botwarden saves the returned session key in macOS Keychain or in a DPAPI-encrypted file under `%LOCALAPPDATA%` on Windows. If a saved key has expired, you may see the unlock dialog after approving access.
 
 ```sh
-botwarden lock      # forget the saved session and lock the vault
-botwarden status    # is the vault unlocked, and where does the session come from?
+botwarden lock      # clear approvals, forget the saved session and lock the vault
+botwarden status    # check the session source without prompting
 botwarden unlock    # unlock ahead of time, in your terminal or through the dialog
 ```
 
-You see at most one dialog per command, with two more tries for a mistyped password. Cancel it, or leave it for two minutes, and the command fails with a message telling the agent not to retry and to ask you instead.
+Until you approve a folder for the session, `status` reports a saved session's vault state as `unknown`. Checking it would require passing the key to `bw`. Run the command you need to bring up the approval dialog.
 
-On macOS and Windows the dialog is a native window showing the Bitwarden icon (when the app is installed) with an "AI" badge, so you can tell an agent is asking rather than the Bitwarden app itself. On a Linux desktop it uses `zenity` or `kdialog`. Where none can be shown (over SSH, in CI, or with `BOTWARDEN_PROMPT=never`), a locked vault fails with a message asking you to run `botwarden unlock` in your terminal. A session you export in `BW_SESSION` is never replaced by the dialog.
-
-On Linux, or in CI, set `BW_SESSION` instead. It takes priority over a saved session.
+If a dialog can't be shown, including when `CI` or `BOTWARDEN_PROMPT=never` disables it, a saved session needs an existing approval for that folder. For unattended jobs and Linux, explicitly supply `BW_SESSION`. It takes priority over the saved session and runs without a dialog.
 
 ## Use
 
@@ -91,7 +93,7 @@ Bitwarden has no API-credential item type. `create api-credential` stores a secu
 
 This is the main difference from 2password, and it matters. A 1Password service account can be limited to one vault. A Bitwarden session key cannot be limited: it opens everything your account can see, and it stays valid until you run `botwarden lock` (or `bw lock`, or unlock again elsewhere). Any process running as your user can ask Keychain for it, or on Windows decrypt the DPAPI file.
 
-So the boundary is your user account, not a vault. botwarden has no scoped access and does not try to imitate one: an agent with a session can reach your whole vault, and `botwarden lock` is how you take that away.
+The approval dialog controls access through Botwarden. It cannot stop a program running as you from reading the underlying store directly or switching to an approved folder. Only grant session access where you trust the programs running under your OS account. Run `botwarden lock` to revoke access.
 
 ## Other differences from 2password
 

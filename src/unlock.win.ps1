@@ -1,8 +1,9 @@
-# Run only through Prompt's private capture. Windows counterpart of unlock.jxa: shows the unlock dialog
-# and writes "ok:" followed by the master password, or "cancel". The title and detail arrive in
+# Run only through Prompt's private capture. Approval returns once, session or cancel.
+# Unlock writes "ok:" followed by the master password, or "cancel". The title and detail arrive in
 # BOTWARDEN_PROMPT_TITLE and BOTWARDEN_PROMPT_DETAIL, so no text is spliced into code; the password
 # leaves only on stdout, to botwarden. botwarden stops this helper when the dialog times out.
 $ErrorActionPreference = 'Stop'
+$approval = $env:BOTWARDEN_PROMPT_MODE -eq 'approve'
 $title = $env:BOTWARDEN_PROMPT_TITLE
 $detail = $env:BOTWARDEN_PROMPT_DETAIL
 if (-not $title -or -not $detail) { throw 'Invalid prompt' }
@@ -110,6 +111,7 @@ $heading.MaximumSize = New-Object System.Drawing.Size($textWidth, 0)
 $heading.Location = New-Object System.Drawing.Point($column, ($margin - 2))
 
 $body = New-Object System.Windows.Forms.Label
+$body.UseMnemonic = $false
 $body.Text = $detail
 $body.AutoSize = $true
 $body.MaximumSize = New-Object System.Drawing.Size($textWidth, 0)
@@ -153,7 +155,28 @@ $form.AcceptButton = $unlock
 $form.CancelButton = $cancel
 $form.Add_Shown({ $form.Activate(); $box.Focus() })
 
+if ($approval) {
+  $box.Visible = $false
+  $caption.Visible = $false
+  $form.ClientSize = New-Object System.Drawing.Size($width, ([Math]::Max($body.Bottom, $picture.Bottom) + $margin + $strip.Height))
+  $cancel.Text = 'Deny'
+  $cancel.SetBounds($margin, 13, 88, 26)
+  $unlock.Text = 'Allow once'
+  $unlock.SetBounds(($width - $margin - 248), 13, 106, 26)
+  $session = New-Object System.Windows.Forms.Button
+  $session.Text = 'Allow for session'
+  $session.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+  $session.SetBounds(($width - $margin - 134), 13, 134, 26)
+  $strip.Controls.Add($session)
+  $form.AcceptButton = $cancel
+  $form.Add_Shown({ $cancel.Focus() })
+}
+
 $result = $form.ShowDialog()
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write('ok:' + $box.Text) } else { [Console]::Out.Write('cancel') }
+if ($approval) {
+  if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write('once') }
+  elseif ($result -eq [System.Windows.Forms.DialogResult]::Yes) { [Console]::Out.Write('session') }
+  else { [Console]::Out.Write('cancel') }
+} elseif ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write('ok:' + $box.Text) } else { [Console]::Out.Write('cancel') }
 $form.Dispose()

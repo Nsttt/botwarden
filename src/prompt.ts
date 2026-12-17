@@ -4,15 +4,17 @@ import { Bw } from "./bw.js"
 import macDialog from "./unlock.jxa" with { type: "text" }
 import windowsDialog from "./unlock.win.ps1" with { type: "text" }
 
-// When a command finds the vault locked, botwarden asks the user for the master password in a
-// native dialog instead of failing, the way 1Password's app approves 2password. The password goes
-// from the dialog to botwarden to `bw unlock`, and never to the agent: nothing here prints it.
+// Approval returns a choice. Only the separate unlock dialog accepts a master
+// password, which goes through Botwarden to `bw unlock` and never to the agent.
 
-export interface Request {
+export interface AccessRequest {
   // The botwarden subcommand that needs the vault, so the user knows what is asking.
   readonly command: string
   // The folder it runs in, usually the agent's project.
   readonly folder: string
+}
+
+export interface Request extends AccessRequest {
   // The previous password was not accepted.
   readonly retry: boolean
 }
@@ -24,6 +26,8 @@ export type Answer =
   // No dialog could be shown, for example over SSH. The command falls back to asking for `botwarden unlock`.
   | { readonly _tag: "Unavailable" }
 
+export type Approval = "once" | "session" | "denied" | "unavailable"
+
 export type Kind = "macos-dialog" | "windows-dialog" | "zenity" | "kdialog" | "disabled" | "unavailable"
 
 export class UnlockPrompt extends Context.Service<
@@ -31,6 +35,7 @@ export class UnlockPrompt extends Context.Service<
   {
     readonly kind: Kind
     // Absent when no dialog can be shown on this machine.
+    readonly approve: ((request: AccessRequest) => Effect.Effect<Approval, Bw.Failure>) | undefined
     readonly ask: ((request: Request) => Effect.Effect<Answer, Bw.Failure>) | undefined
   }
 >()("botwarden/Prompt") {}
@@ -49,9 +54,24 @@ export const detect = (env: Record<string, string | undefined> = process.env): K
   return "unavailable"
 }
 
+// Folder names can contain line breaks and direction overrides. Keep the dialog's instructions distinct.
+const displayFolder = (folder: string) => folder.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "�")
+
+export const approvalMessage = ({ command, folder }: AccessRequest) => ({
+  title: "Allow Botwarden to access your vault?",
+  detail: `Command: botwarden ${command}\nFolder: ${displayFolder(folder)}\n\nAllow once covers this command. Allow for session covers all Botwarden commands in this folder until you lock or replace the session.`,
+})
+
+export const parseApproval = (stdout: string, exitCode: number): Approval => {
+  if (exitCode !== 0) return "unavailable"
+  const text = Bw.withoutLineEnding(stdout)
+  if (text === "once" || text === "session") return text
+  return text === "cancel" ? "denied" : "unavailable"
+}
+
 // What the dialog says: a short title, and a detail naming the command and folder that asked.
 export const message = (request: Request) => {
-  const asking = `\u201Cbotwarden ${request.command}\u201D in ${request.folder}`
+  const asking = `\u201Cbotwarden ${request.command}\u201D in ${displayFolder(request.folder)}`
   return request.retry
     ? {
         title: "Incorrect master password",
@@ -82,14 +102,16 @@ export const parseDesktop = (stdout: string, exitCode: number): Answer =>
 // zenity renders --text as Pango markup.
 const markup = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
-const dialog = (kind: Kind, request: Request) => {
-  const { title, detail } = message(request)
+const desktop = (kind: Kind, { title, detail }: ReturnType<typeof message>, mode: "unlock" | "approve") => {
   const quiet = { stdin: "ignore", stderr: "ignore" } as const
   switch (kind) {
     case "macos-dialog":
       return {
-        command: ChildProcess.make("osascript", ["-l", "JavaScript", "-e", macDialog, title, detail], quiet),
-        parse: parseHelper,
+        command: ChildProcess.make(
+          "/usr/bin/osascript",
+          ["-l", "JavaScript", "-e", macDialog, title, detail, mode],
+          quiet,
+        ),
       }
     case "windows-dialog":
       return {
@@ -106,12 +128,20 @@ const dialog = (kind: Kind, request: Request) => {
           ],
           {
             ...quiet,
-            env: { BOTWARDEN_PROMPT_TITLE: title, BOTWARDEN_PROMPT_DETAIL: detail },
+            env: { BOTWARDEN_PROMPT_MODE: mode, BOTWARDEN_PROMPT_TITLE: title, BOTWARDEN_PROMPT_DETAIL: detail },
             extendEnv: true,
           },
         ),
-        parse: parseHelper,
       }
+    default:
+      return undefined
+  }
+}
+
+const dialog = (kind: Kind, request: Request) => {
+  const { title, detail } = message(request)
+  const quiet = { stdin: "ignore", stderr: "ignore" } as const
+  switch (kind) {
     case "zenity":
       return {
         command: ChildProcess.make(
@@ -130,34 +160,45 @@ const dialog = (kind: Kind, request: Request) => {
         ),
         parse: parseDesktop,
       }
-    default:
-      return undefined
+    default: {
+      const shown = desktop(kind, { title, detail }, "unlock")
+      return shown && { ...shown, parse: parseHelper }
+    }
   }
 }
 
 export const native = (kind: Kind = detect()) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
-    const ask = (request: Request) =>
+    const show = <A>(
+      shown: { command: ChildProcess.Command; parse: (stdout: string, exitCode: number) => A } | undefined,
+      timeout: A,
+      missing: A,
+    ) =>
       Effect.gen(function* () {
-        const shown = dialog(kind, request)
-        if (shown === undefined) return unavailable
-        // Every dialog gives up after the same time; stopping its helper closes it.
+        if (shown === undefined) return missing
         const finished = yield* Bw.collect(shown.command).pipe(Effect.timeoutOption(`${TIMEOUT_SECONDS} seconds`))
-        if (Option.isNone(finished)) return declined
+        if (Option.isNone(finished)) return timeout
         return shown.parse(finished.value.stdout, finished.value.exitCode)
       }).pipe(
-        // A dialog that cannot start is the same as no dialog: fall back to `botwarden unlock`.
-        Effect.catch(() => Effect.succeed(unavailable)),
+        Effect.catch(() => Effect.succeed(missing)),
         Effect.provideContext(context),
       )
+    const approve = (request: AccessRequest) => {
+      const shown = desktop(kind, approvalMessage(request), "approve")
+      return show<Approval>(shown && { ...shown, parse: parseApproval }, "denied", "unavailable")
+    }
     const showable = kind !== "disabled" && kind !== "unavailable"
-    return UnlockPrompt.of({ kind, ask: showable ? ask : undefined })
+    return UnlockPrompt.of({
+      kind,
+      ask: showable ? (request) => show(dialog(kind, request), declined, unavailable) : undefined,
+      approve: kind === "macos-dialog" || kind === "windows-dialog" ? approve : undefined,
+    })
   })
 
 export const layer = Layer.effect(UnlockPrompt)(native())
 
 // For tests and for places that must never show a dialog.
-export const none = UnlockPrompt.of({ kind: "disabled", ask: undefined })
+export const none = UnlockPrompt.of({ kind: "disabled", ask: undefined, approve: undefined })
 
 export * as Prompt from "./prompt.js"
