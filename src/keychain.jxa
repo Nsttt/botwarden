@@ -8,7 +8,7 @@ function run(args) {
   var action = args[0]
   var service = args[1]
   var account = args[2]
-  if (!service || !account || ["get", "set", "remove"].indexOf(action) === -1)
+  if (!service || !account || ["get", "fingerprint", "set", "remove"].indexOf(action) === -1)
     throw new Error("Invalid Keychain operation")
   // Security constants are CFStringRefs; JXA needs their toll-free Objective-C
   // objects rather than the raw references when building an NSDictionary.
@@ -19,13 +19,21 @@ function run(args) {
   query.setObjectForKey($(account), cf($.kSecAttrAccount))
   var missing = -25300
   var status
-  if (action === "get") {
+  if (action === "get" || action === "fingerprint") {
     query.setObjectForKey(cf($.kSecMatchLimitOne), cf($.kSecMatchLimit))
     query.setObjectForKey($.NSNumber.numberWithBool(true), cf($.kSecReturnData))
     var result = Ref()
     status = $.SecItemCopyMatching(query, result)
     // An empty result means nothing is saved; a stored session key is never empty.
     if (status === missing) return ""
+    if (status === 0 && action === "fingerprint") {
+      // Identify the current session without releasing its key to the caller.
+      ObjC.bindFunction("CC_SHA256", ["void *", ["void *", "unsigned int", "void *"]])
+      var saved = cf(result[0])
+      var digest = $.NSMutableData.dataWithLength(32)
+      $.CC_SHA256(saved.bytes, saved.length, digest.mutableBytes)
+      return ObjC.unwrap(digest.base64EncodedStringWithOptions(0))
+    }
     if (status === 0) return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(cf(result[0]), $.NSUTF8StringEncoding))
     throw new Error("Keychain operation failed (" + status + ")")
   }

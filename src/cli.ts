@@ -51,6 +51,13 @@ const exitWith = (code: number) =>
     process.exitCode = code
   })
 
+// Only label the operation selected by the parser. Never copy arbitrary arguments
+// (including credentials, references or the child command) into a dialog.
+const access =
+  (command: string) =>
+  <Name extends string, Input, ContextInput, E, R>(cmd: Command.Command<Name, Input, ContextInput, E, R>) =>
+    Command.provideEffect(cmd, Bw.Credentials, Session.credentials(command))
+
 // Discovery: metadata and bw:// references, never values.
 
 const find = Command.make(
@@ -63,13 +70,14 @@ const find = Command.make(
     ...scopeFlags,
   },
   ({ queries, ...scope }) => Discover.find(queries, scope).pipe(Effect.flatMap(print)),
-).pipe(Command.withDescription("Find secret references without revealing values"))
+).pipe(access("find"), Command.withDescription("Find secret references without revealing values"))
 
 const inventory = Command.make("inventory", scopeFlags, (scope) =>
   Discover.inventory(scope).pipe(Effect.flatMap((items) => print({ items }))),
-).pipe(Command.withDescription("List audit-safe item metadata without revealing values"))
+).pipe(access("inventory"), Command.withDescription("List audit-safe item metadata without revealing values"))
 
 const audit = Command.make("audit", scopeFlags, (scope) => Discover.audit(scope).pipe(Effect.flatMap(print))).pipe(
+  access("audit"),
   Command.withDescription("Report organization issues without revealing values"),
 )
 
@@ -94,7 +102,10 @@ const createApiCredential = Command.make(
     Effect.gen(function* () {
       yield* print(yield* Create.apiCredential(destination, yield* source({ clipboard, stdin })))
     }),
-).pipe(Command.withDescription("Create and verify an API credential without revealing its value"))
+).pipe(
+  access("create api-credential"),
+  Command.withDescription("Create and verify an API credential without revealing its value"),
+)
 
 const create = Command.make("create").pipe(
   Command.withDescription("Create a new credential from private input"),
@@ -112,13 +123,16 @@ const password = Command.make(
     Effect.gen(function* () {
       yield* print(yield* Password.password({ ...options, source: yield* source({ clipboard, stdin }) }))
     }),
-).pipe(Command.withDescription("Compare or update a Login password from private input without revealing it"))
+).pipe(
+  Command.provideEffect(Bw.Credentials, ({ apply }) => Session.credentials(apply ? "password --apply" : "password")),
+  Command.withDescription("Compare or update a Login password from private input without revealing it"),
+)
 
 // Consumption: values go to a process or file, not to the conversation.
 
 const read = Command.make("read", { reference: Argument.String("reference") }, ({ reference }) =>
   Env.read(reference).pipe(Effect.flatMap((value) => Effect.sync(() => process.stdout.write(value)))),
-).pipe(Command.withDescription("Explicitly write one secret value to stdout"))
+).pipe(access("read"), Command.withDescription("Explicitly write one secret value to stdout"))
 
 const run = Command.make(
   "run",
@@ -131,7 +145,7 @@ const run = Command.make(
       Effect.flatMap((parsed) => Env.run(parsed, decodeTrailingArguments(command))),
       Effect.flatMap(exitWith),
     ),
-).pipe(Command.withDescription("Run a command with secret references injected"))
+).pipe(access("run"), Command.withDescription("Run a command with secret references injected"))
 
 const envWrite = Command.make(
   "write",
@@ -156,11 +170,11 @@ const envResolve = Command.make(
     inPlace === (output !== undefined)
       ? fail("Choose exactly one of --output or --in-place")
       : Env.resolveFile(file, output ?? file),
-).pipe(Command.withDescription("Materialize secret references into a plaintext env file"))
+).pipe(access("env resolve"), Command.withDescription("Materialize secret references into a plaintext env file"))
 
 const envRun = Command.make("run", { file: Argument.String("file"), command: trailingCommand }, ({ file, command }) =>
   Env.runFile(file, decodeTrailingArguments(command)).pipe(Effect.flatMap(exitWith)),
-).pipe(Command.withDescription("Run a command from a reference-based env file"))
+).pipe(access("env run"), Command.withDescription("Run a command from a reference-based env file"))
 
 const env = Command.make("env").pipe(
   Command.withDescription("Create, resolve, and use env files"),
@@ -193,21 +207,13 @@ const status = Command.make("status", {}, () => Session.status.pipe(Effect.flatM
 )
 
 const sync = Command.make("sync", {}, () => Session.sync.pipe(Effect.flatMap(print))).pipe(
+  access("sync"),
   Command.withDescription("Pull the latest vault from the server; other commands read the local copy"),
 )
 
 const doctor = Command.make("doctor", {}, () => Doctor.doctor(packageJson.version).pipe(Effect.flatMap(print))).pipe(
   Command.withDescription("Check the setup without unlocking or prompting; safe to paste into an issue"),
 )
-
-// The subcommand, named in the unlock dialog so the user can tell what is asking for the vault.
-const invoked =
-  process.argv
-    .slice(2)
-    .filter((argument) => !argument.startsWith("-"))
-    .slice(0, 2)
-    .filter((word) => /^[a-z-]+$/.test(word))
-    .join(" ") || "botwarden"
 
 const root = Command.make("botwarden").pipe(
   Command.withDescription("Find, create, and use Bitwarden secrets without exposing them by default"),
@@ -226,7 +232,6 @@ const root = Command.make("botwarden").pipe(
     sync,
     doctor,
   ]),
-  Command.provideEffect(Bw.Credentials, () => Session.credentials(invoked)),
 )
 
 export const program = Command.runWith(root, { version: packageJson.version })(

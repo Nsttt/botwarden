@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Redacted, Schema, Stream } from "effect"
-import { basename } from "node:path"
+import { createHash } from "node:crypto"
+import { realpathSync } from "node:fs"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Bw } from "./bw.js"
 import credentialScript from "./credential.win.ps1" with { type: "text" }
@@ -19,31 +20,35 @@ export class SessionStore extends Context.Service<
   {
     readonly storage: string
     readonly available: boolean
+    readonly fingerprint: Effect.Effect<string | undefined, Bw.Failure>
+    readonly grants: Effect.Effect<ReadonlyArray<string>, Bw.Failure>
+    readonly grant: (marker: string) => Effect.Effect<void, Bw.Failure>
     readonly get: Effect.Effect<Redacted.Redacted<string> | undefined, Bw.Failure>
     readonly save: (session: Redacted.Redacted<string>) => Effect.Effect<void, Bw.Failure>
     readonly remove: Effect.Effect<void, Bw.Failure>
   }
 >()("botwarden/SessionStore") {}
 
-type Operation = "get" | "set" | "remove"
+type Operation = "fingerprint" | "get" | "set" | "remove"
 
 const ACCOUNT = "bitwarden-session"
+const GRANTS = "approved-folders"
 const DEFAULT_SERVICE = "dev.botwarden.cli"
 
-// A store backed by a small platform helper with three operations: `get` prints the saved key
-// (nothing when none is saved), `set` replaces it with stdin, and `remove` deletes it.
+// A separate entry keeps folder approvals out of the session data. Granting access
+// never rewrites the session key, even if a concurrent command locks the vault.
 // The key crosses only stdin and stdout; it never reaches argv, a plain file, or diagnostics.
 const helperStore = (
   storage: string,
   name: string,
   // What to try when the saved key cannot be read.
   unreadable: string,
-  helper: (operation: Operation) => { readonly command: string; readonly args: ReadonlyArray<string> },
+  helper: (operation: Operation, account: string) => { readonly command: string; readonly args: ReadonlyArray<string> },
 ) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
-    const run = (operation: Operation, message: string, session?: Redacted.Redacted<string>) => {
-      const { command, args } = helper(operation)
+    const run = (operation: Operation, message: string, session?: Redacted.Redacted<string>, account = ACCOUNT) => {
+      const { command, args } = helper(operation, account)
       return Bw.capture(
         ChildProcess.make(command, args, {
           stdin: session === undefined ? "ignore" : Stream.make(new TextEncoder().encode(Redacted.value(session))),
@@ -58,11 +63,25 @@ const helperStore = (
         return session === "" ? undefined : Redacted.make(session)
       }),
     )
+    const grants = run("get", "Could not read saved approvals", undefined, GRANTS).pipe(
+      Effect.map((stored) => stored.split(/\s+/).filter(Boolean)),
+    )
+    const clear = run("remove", "Could not clear saved approvals", undefined, GRANTS)
     return SessionStore.of({
+      fingerprint: run("fingerprint", `Could not check the saved Bitwarden session; ${unreadable}`).pipe(
+        Effect.map((value) => Bw.withoutLineEnding(value) || undefined),
+      ),
+      grants,
+      grant: Effect.fn("SessionStore.grant")(function* (marker) {
+        const updated = [...new Set([...(yield* grants), marker])]
+        yield* run("set", "Could not save the approval", Redacted.make(updated.join("\n")), GRANTS)
+        if (!(yield* grants).includes(marker)) return yield* fail("Could not verify the saved approval")
+      }),
       storage,
       available: true,
       get,
       save: Effect.fn("SessionStore.save")(function* (session: Redacted.Redacted<string>) {
+        yield* clear
         yield* run("set", `Could not save the session to ${name}; the vault is unlocked but nothing was saved`, session)
         const stored = yield* get
         if (stored === undefined || Redacted.value(stored) !== Redacted.value(session)) {
@@ -71,6 +90,7 @@ const helperStore = (
       }),
       remove: Effect.gen(function* () {
         yield* run("remove", `Could not remove the saved session from ${name}`)
+        yield* clear
         if ((yield* get) !== undefined) return yield* fail("Could not verify removal of the saved session")
       }),
     })
@@ -81,25 +101,30 @@ const helperStore = (
 
 // One fixed Keychain identity holds the session key, via the native Security API (keychain.jxa).
 export const keychainStore = (service = DEFAULT_SERVICE) =>
-  helperStore("macos-keychain", "Keychain", "unlock the macOS Keychain, or set BW_SESSION", (operation) => ({
-    command: "osascript",
-    args: ["-l", "JavaScript", "-e", keychainScript, operation, service, ACCOUNT],
+  helperStore("macos-keychain", "Keychain", "unlock the macOS Keychain, or set BW_SESSION", (operation, account) => ({
+    command: "/usr/bin/osascript",
+    args: ["-l", "JavaScript", "-e", keychainScript, operation, service, account],
   }))
 
 // The Windows counterpart: a file under %LOCALAPPDATA% encrypted with DPAPI for the current user
 // (credential.win.ps1). Any process running as that user can decrypt it, as with Keychain.
 export const dpapiStore = (service = DEFAULT_SERVICE) =>
-  helperStore("windows-dpapi", "Windows DPAPI store", "run botwarden unlock again, or set BW_SESSION", (operation) => ({
-    command: Bw.program("powershell"),
-    args: [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      Bw.powershellCommand(credentialScript, [operation, service, ACCOUNT]),
-    ],
-  }))
+  helperStore(
+    "windows-dpapi",
+    "Windows DPAPI store",
+    "run botwarden unlock again, or set BW_SESSION",
+    (operation, account) => ({
+      command: Bw.program("powershell"),
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        Bw.powershellCommand(credentialScript, [operation, service, account]),
+      ],
+    }),
+  )
 
 const UNSUPPORTED = "Saving a session requires macOS or Windows; export BW_SESSION on other platforms"
 
@@ -107,6 +132,9 @@ const UNSUPPORTED = "Saving a session requires macOS or Windows; export BW_SESSI
 const environmentOnly = SessionStore.of({
   storage: "environment",
   available: false,
+  fingerprint: Effect.succeed(undefined),
+  grants: Effect.succeed([]),
+  grant: () => Effect.fail(fail(UNSUPPORTED)),
   get: Effect.succeed(undefined),
   save: () => Effect.fail(fail(UNSUPPORTED)),
   remove: Effect.void,
@@ -129,7 +157,7 @@ export const promptForSession = Effect.fn("Session.promptForSession")(function* 
   const { ask } = yield* Prompt.UnlockPrompt
   if (ask === undefined) return undefined
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const answer = yield* ask({ command, folder: basename(process.cwd()), retry: attempt > 0 })
+    const answer = yield* ask({ command, folder: process.cwd(), retry: attempt > 0 })
     if (answer._tag === "Unavailable") return undefined
     if (answer._tag === "Declined") return yield* fail(DECLINED)
     const session = yield* Bw.unlockWithPassword(answer.password)
@@ -138,22 +166,59 @@ export const promptForSession = Effect.fn("Session.promptForSession")(function* 
   return yield* fail(REJECTED)
 })
 
-// Priority: BW_SESSION in the environment, then the saved session, then none. Resolved lazily and
-// once, so commands that never call bw never touch Keychain. When bw finds the vault locked, `unlock`
-// shows the dialog at most once per command, saves the new session, and every later call uses it.
+export const DENIED =
+  "The user denied Bitwarden access or the approval timed out. Do not retry on your own: ask the user whether to continue"
+export const UNAVAILABLE =
+  "Cannot show the Bitwarden approval dialog. Ask the user to run the command on their desktop or configure BW_SESSION for unattended use. Do not retry on your own"
+
+export const fingerprint = (session: Redacted.Redacted<string>) =>
+  createHash("sha256").update(Redacted.value(session)).digest("base64")
+
+// Never send the saved key to bw before consent. Only the native helper needs the
+// key to identify the session. A changed key invalidates even an in-flight approval.
+const savedAccess = (store: SessionStore["Service"]) =>
+  Effect.gen(function* () {
+    const id = yield* store.fingerprint
+    if (!id) return undefined
+    const folder = yield* Effect.try({
+      try: () => realpathSync.native(process.cwd()),
+      catch: () => fail("Could not identify the working folder for approval"),
+    })
+    const marker = createHash("sha256").update(id).update("\0").update(folder).digest("base64")
+    const approved = (yield* store.grants).includes(marker)
+    const load = Effect.gen(function* () {
+      const session = yield* store.get
+      if (!session || fingerprint(session) !== id) {
+        return yield* fail("The Bitwarden session changed during approval. Ask the user before trying again")
+      }
+      return { BW_SESSION: Redacted.value(session) }
+    })
+    return { approved, folder, marker, load }
+  })
+
+// The decision covers one invocation, including all reads needed to verify a write.
+// Supplying BW_SESSION explicitly keeps unattended jobs independent of the desktop.
 export const credentials = (command: string) =>
   Effect.gen(function* () {
     const store = yield* SessionStore
     const context = yield* Effect.context<
       SessionStore | Prompt.UnlockPrompt | ChildProcessSpawner.ChildProcessSpawner
     >()
+    const { approve } = yield* Prompt.UnlockPrompt
     const initial = yield* Effect.cached(
       Effect.gen(function* () {
         const supplied = process.env.BW_SESSION
         if (supplied) return { BW_SESSION: supplied }
-        const saved = yield* store.get
-        const none: Bw.Environment = {}
-        return saved === undefined ? none : { BW_SESSION: Redacted.value(saved) }
+        const access = yield* savedAccess(store)
+        if (!access) return {}
+        if (access.approved) return yield* access.load
+        if (!approve) return yield* fail(UNAVAILABLE)
+        const decision = yield* approve({ command, folder: access.folder })
+        if (decision === "denied") return yield* fail(DENIED)
+        if (decision !== "once" && decision !== "session") return yield* fail(UNAVAILABLE)
+        const environment = yield* access.load
+        if (decision === "session") yield* store.grant(access.marker)
+        return environment
       }),
     )
     let unlocked: Bw.Environment | undefined
@@ -245,10 +310,23 @@ export const lock = Effect.gen(function* () {
 
 export const status = Effect.gen(function* () {
   const store = yield* SessionStore
-  const environment = yield* (yield* Bw.Credentials).environment
-  const session = process.env.BW_SESSION ? "environment" : environment.BW_SESSION ? "saved" : "none"
+  const supplied = process.env.BW_SESSION
+  const access = supplied ? undefined : yield* savedAccess(store)
+  const session = supplied ? "environment" : access ? "saved" : "none"
   const dialog = (yield* Prompt.UnlockPrompt).ask !== undefined
-  const { status: vault, lastSync } = yield* reported
+  // Status cannot silently release a key to a program on PATH to check whether it works.
+  const environment = access?.approved ? yield* access.load : { BW_SESSION: supplied }
+  const { status, lastSync } = yield* reported.pipe(Bw.withCredentials(environment))
+  if (access && !access.approved && status !== "unauthenticated") {
+    return {
+      vault: "unknown",
+      session,
+      storage: store.storage,
+      lastSync: lastSync ?? null,
+      next: "A saved session needs approval in this folder. Run the command you need to check it.",
+    }
+  }
+  const vault = status
   return {
     vault,
     session,

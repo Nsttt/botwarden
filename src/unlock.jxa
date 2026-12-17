@@ -1,5 +1,5 @@
-// Run only through Prompt's private capture. Shows the unlock dialog, a standard macOS alert with a
-// secure password field, and prints "ok:" followed by the master password, or "cancel". The title
+// Run only through Prompt's private capture. Approval returns once, session or cancel.
+// Unlock prints "ok:" followed by the master password, or "cancel". The title
 // and detail arrive as arguments; the password leaves only on stdout, to botwarden. botwarden stops
 // this helper when the dialog times out, so it keeps no timer of its own.
 ObjC.import("AppKit")
@@ -62,12 +62,20 @@ function icon() {
   return image
 }
 
-function dialog(title, detail) {
+function dialog(title, detail, approval) {
   var alert = $.NSAlert.alloc.init
   alert.messageText = title
   alert.informativeText = detail
   var image = icon()
   if (image !== undefined) alert.icon = image
+  if (approval) {
+    // Escape denies. Neither approval button is the default.
+    alert.addButtonWithTitle("Deny").keyEquivalent = "\u001b"
+    alert.addButtonWithTitle("Allow once")
+    alert.addButtonWithTitle("Allow for session")
+    alert.window.level = $.NSFloatingWindowLevel
+    return { alert: alert }
+  }
   // The first button answers Return; a button titled Cancel answers Escape.
   alert.addButtonWithTitle("Unlock")
   alert.addButtonWithTitle("Cancel")
@@ -90,8 +98,16 @@ function run(argv) {
   var app = $.NSApplication.sharedApplication
   // A dialog without a Dock icon or menu bar, brought to the front.
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
-  var shown = dialog(title, detail)
+  var approval = argv[2] === "approve"
+  var shown = dialog(title, detail, approval)
   app.activateIgnoringOtherApps(true)
-  if (shown.alert.runModal !== $.NSAlertFirstButtonReturn) return "cancel"
+  // JXA can bridge NSInteger values as strings, including the response constants.
+  var result = Number(shown.alert.runModal)
+  if (approval) {
+    if (result === Number($.NSAlertSecondButtonReturn)) return "once"
+    if (result === Number($.NSAlertThirdButtonReturn)) return "session"
+    return "cancel"
+  }
+  if (result !== Number($.NSAlertFirstButtonReturn)) return "cancel"
   return "ok:" + ObjC.unwrap(shown.field.stringValue)
 }

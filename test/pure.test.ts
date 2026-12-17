@@ -158,6 +158,25 @@ describe("the Windows credential helper command", () => {
   })
 })
 
+describe("access approval", () => {
+  test("only explicit successful choices grant access", () => {
+    expect(Prompt.parseApproval("once\n", 0)).toBe("once")
+    expect(Prompt.parseApproval("session\r\n", 0)).toBe("session")
+    expect(Prompt.parseApproval("cancel", 0)).toBe("denied")
+    for (const text of ["", "session\nextra", "ok:SECRET", "once ", "unexpected"]) {
+      expect(Prompt.parseApproval(text, 0)).toBe("unavailable")
+    }
+    expect(Prompt.parseApproval("session", 1)).toBe("unavailable")
+  })
+
+  test("the folder cannot add lines or override direction in the dialog", () => {
+    const { detail } = Prompt.approvalMessage({ command: "password --apply", folder: "/work/app\n\u202eSpoof" })
+    expect(detail).toContain("botwarden password --apply")
+    expect(detail).toContain("Folder: /work/app��Spoof")
+    expect(detail).toContain("all Botwarden commands in this folder")
+  })
+})
+
 describe("unlock dialog answers", () => {
   const revealed = (answer: Prompt.Answer) =>
     answer._tag === "Password" ? Redacted.value(answer.password) : answer._tag

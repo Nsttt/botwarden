@@ -1,6 +1,6 @@
 # CI only (Windows): runs the real unlock dialog script, but draws the form to a PNG instead of
 # showing it, so the dialog's code is exercised and its look can be reviewed from the artifact.
-param([string]$Out = 'dialog.png', [string]$Title = 'Unlock Bitwarden for an agent',
+param([switch]$Approval, [string]$Out = 'dialog.png', [string]$Title = 'Unlock Bitwarden for an agent',
   [string]$Detail = "$([char]0x201C)botwarden find$([char]0x201D) in my-app needs your vault.")
 $ErrorActionPreference = 'Stop'
 $script = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\src\unlock.win.ps1')
@@ -15,6 +15,7 @@ $bitmap.Save($env:BOTWARDEN_RENDER_OUT, [System.Drawing.Imaging.ImageFormat]::Pn
 $form.Close()
 return
 '@
+$env:BOTWARDEN_PROMPT_MODE = if ($Approval) { 'approve' } else { 'unlock' }
 $env:BOTWARDEN_PROMPT_TITLE = $Title
 $env:BOTWARDEN_PROMPT_DETAIL = $Detail
 $env:BOTWARDEN_RENDER_OUT = [IO.Path]::GetFullPath($Out)

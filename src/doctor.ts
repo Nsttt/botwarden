@@ -5,7 +5,7 @@ import { Prompt } from "./prompt.js"
 const INSTALL_BW = "Install the Bitwarden CLI: https://bitwarden.com/help/cli/"
 const LOG_IN = "Bitwarden is not logged in. Run `bw login`, then `botwarden unlock`, in your own terminal."
 const UNLOCK =
-  "No session is in the environment. A locked vault is unlocked through the unlock dialog, or with `botwarden unlock` in your own terminal; `botwarden status` checks the saved session."
+  "No session is in the environment. Run the command you need to approve access or unlock the vault. `botwarden status` reports the session source without prompting."
 const STALE_SYNC = "The local vault copy is more than a week old. Run `botwarden sync` to pick up recent changes."
 
 const WEEK = 7 * 24 * 60 * 60 * 1000
