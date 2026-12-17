@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.2...botwarden-v0.2.0) (2026-12-17)
+
+
+### Features
+
+* ask for approval before reusing a saved Bitwarden session ([#8](https://github.com/Nsttt/botwarden/issues/8)) ([67a456b](https://github.com/Nsttt/botwarden/commit/67a456bc376d78b8e13f220a2e63b8711cdee6b6))
+
 ## [0.1.2](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.1...botwarden-v0.1.2) (2026-12-09)
 
 
