@@ -26,7 +26,7 @@ export const withCredentials = (environment: Environment) =>
 
 // Bitwarden's own credentials. A command that botwarden runs for the user must never inherit them.
 // BW_PASSWORD is not one bw reads by itself, but it is the conventional name for `bw unlock --passwordenv`.
-const withoutBitwarden: Environment = {
+export const withoutBitwarden: Environment = {
   BW_SESSION: undefined,
   BW_PASSWORD: undefined,
   BW_CLIENTID: undefined,

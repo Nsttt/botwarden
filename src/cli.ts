@@ -4,6 +4,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import packageJson from "../package.json" with { type: "json" }
 import { decodeTrailingArguments, normalizeTrailingArguments } from "./arguments.js"
 import { Bw } from "./bw.js"
+import { Computer } from "./computer.js"
 import { Create } from "./create.js"
 import { Discover } from "./discover.js"
 import { Doctor } from "./doctor.js"
@@ -202,6 +203,26 @@ const lock = Command.make("lock", {}, () => Session.lock.pipe(Effect.flatMap(pri
   Command.withDescription("Forget the saved session and lock the vault, ending unattended access"),
 )
 
+const approveOn = Command.make(
+  "approve-on",
+  {
+    computer: Argument.String("computer").pipe(
+      Argument.withDescription("SSH name of another Mac of yours, where you are logged in to the desktop"),
+      Argument.optional,
+      Argument.map(Option.getOrUndefined),
+    ),
+    thisComputer: toggle("this-computer").pipe(Flag.withDescription("Show dialogs on this computer again")),
+  },
+  ({ computer, thisComputer }) =>
+    thisComputer === (computer !== undefined)
+      ? fail("Name one computer, or use --this-computer")
+      : Computer.approveOn(computer).pipe(Effect.flatMap(print)),
+).pipe(
+  Command.withDescription(
+    "Choose the computer that shows the approval and unlock dialogs; asks you to confirm, so run it yourself in a terminal",
+  ),
+)
+
 const status = Command.make("status", {}, () => Session.status.pipe(Effect.flatMap(print))).pipe(
   Command.withDescription("Report whether the vault is unlocked and where the session comes from"),
 )
@@ -228,6 +249,7 @@ const root = Command.make("botwarden").pipe(
     env,
     unlock,
     lock,
+    approveOn,
     status,
     sync,
     doctor,

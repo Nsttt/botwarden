@@ -1,0 +1,33 @@
+#!/usr/bin/env bun
+// A stand-in for ssh. It logs what it was given and then behaves as FAKE_SSH says, a JSON object:
+// print `stdout`, then exit with `exit`, or hold the connection open when `exit` is absent.
+// `run` hands the command to a real shell instead, as the SSH server on the other computer would.
+import { appendFileSync } from "node:fs"
+
+const argv = process.argv.slice(2)
+const { stdout = "", exit, run } = JSON.parse(process.env.FAKE_SSH ?? "{}")
+const log = (entry) => appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify(entry)}\n`)
+
+if (run) {
+  const child = Bun.spawn(["/bin/sh", "-c", argv.at(-1)], { stdin: "inherit", stdout: "inherit", stderr: "ignore" })
+  process.exit(await child.exited)
+}
+
+let received = ""
+// botwarden stops ssh and closes its stdin at once; either ends the connection.
+const close = () => {
+  log({ closed: true })
+  process.exit(143)
+}
+process.on("SIGTERM", close)
+process.stdin.on("end", close)
+process.stdin.on("data", (chunk) => {
+  const first = !received.includes("\n")
+  received += chunk
+  if (!first || !received.includes("\n")) return
+  const request = JSON.parse(Buffer.from(received.split("\n")[0], "base64").toString("utf8"))
+  log({ argv, request, session: process.env.BW_SESSION ?? null })
+  process.stdout.write(stdout, () => {
+    if (exit !== undefined) process.exit(exit)
+  })
+})
