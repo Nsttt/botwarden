@@ -26,14 +26,24 @@ export class SessionStore extends Context.Service<
     readonly get: Effect.Effect<Redacted.Redacted<string> | undefined, Bw.Failure>
     readonly save: (session: Redacted.Redacted<string>) => Effect.Effect<void, Bw.Failure>
     readonly remove: Effect.Effect<void, Bw.Failure>
+    // The other computer that shows dialogs, chosen by the user, or undefined for this one. It sits beside
+    // the session, so an environment variable cannot change one without losing the other.
+    readonly computer: Effect.Effect<string | undefined, Bw.Failure>
+    // Whether one is chosen, without reading which.
+    readonly elsewhere: Effect.Effect<boolean, Bw.Failure>
+    // Absent where dialogs can only appear on this computer.
+    readonly setComputer: ((computer: string | undefined) => Effect.Effect<void, Bw.Failure>) | undefined
   }
 >()("botwarden/SessionStore") {}
 
-type Operation = "fingerprint" | "get" | "set" | "remove"
+type Operation = "fingerprint" | "exists" | "get" | "set" | "remove"
 
 const ACCOUNT = "bitwarden-session"
 const GRANTS = "approved-folders"
+const COMPUTER = "dialog-computer"
 const DEFAULT_SERVICE = "dev.botwarden.cli"
+
+const CANNOT_READ_COMPUTER = "Could not read where dialogs appear; unlock the macOS Keychain"
 
 // A separate entry keeps folder approvals out of the session data. Granting access
 // never rewrites the session key, even if a concurrent command locks the vault.
@@ -44,6 +54,8 @@ const helperStore = (
   // What to try when the saved key cannot be read.
   unreadable: string,
   helper: (operation: Operation, account: string) => { readonly command: string; readonly args: ReadonlyArray<string> },
+  // Whether another computer can show the dialogs.
+  remote: boolean,
 ) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
@@ -65,6 +77,9 @@ const helperStore = (
     )
     const grants = run("get", "Could not read saved approvals", undefined, GRANTS).pipe(
       Effect.map((stored) => stored.split(/\s+/).filter(Boolean)),
+    )
+    const computer = run("get", CANNOT_READ_COMPUTER, undefined, COMPUTER).pipe(
+      Effect.map((stored) => Bw.withoutLineEnding(stored) || undefined),
     )
     const clear = run("remove", "Could not clear saved approvals", undefined, GRANTS)
     return SessionStore.of({
@@ -93,6 +108,21 @@ const helperStore = (
         yield* clear
         if ((yield* get) !== undefined) return yield* fail("Could not verify removal of the saved session")
       }),
+      computer: remote ? computer : Effect.succeed(undefined),
+      elsewhere: remote
+        ? run("exists", CANNOT_READ_COMPUTER, undefined, COMPUTER).pipe(
+            Effect.map((found) => Bw.withoutLineEnding(found) !== ""),
+          )
+        : Effect.succeed(false),
+      setComputer: remote
+        ? Effect.fn("SessionStore.setComputer")(function* (chosen: string | undefined) {
+            const message = "Could not save where dialogs appear"
+            yield* chosen === undefined
+              ? run("remove", message, undefined, COMPUTER)
+              : run("set", message, Redacted.make(chosen), COMPUTER)
+            if ((yield* computer) !== chosen) return yield* fail("Could not verify where dialogs appear")
+          })
+        : undefined,
     })
   })
 
@@ -101,10 +131,16 @@ const helperStore = (
 
 // One fixed Keychain identity holds the session key, via the native Security API (keychain.jxa).
 export const keychainStore = (service = DEFAULT_SERVICE) =>
-  helperStore("macos-keychain", "Keychain", "unlock the macOS Keychain, or set BW_SESSION", (operation, account) => ({
-    command: "/usr/bin/osascript",
-    args: ["-l", "JavaScript", "-e", keychainScript, operation, service, account],
-  }))
+  helperStore(
+    "macos-keychain",
+    "Keychain",
+    "unlock the macOS Keychain, or set BW_SESSION",
+    (operation, account) => ({
+      command: "/usr/bin/osascript",
+      args: ["-l", "JavaScript", "-e", keychainScript, operation, service, account],
+    }),
+    true,
+  )
 
 // The Windows counterpart: a file under %LOCALAPPDATA% encrypted with DPAPI for the current user
 // (credential.win.ps1). Any process running as that user can decrypt it, as with Keychain.
@@ -124,6 +160,7 @@ export const dpapiStore = (service = DEFAULT_SERVICE) =>
         Bw.powershellCommand(credentialScript, [operation, service, account]),
       ],
     }),
+    false,
   )
 
 const UNSUPPORTED = "Saving a session requires macOS or Windows; export BW_SESSION on other platforms"
@@ -138,6 +175,9 @@ const environmentOnly = SessionStore.of({
   get: Effect.succeed(undefined),
   save: () => Effect.fail(fail(UNSUPPORTED)),
   remove: Effect.void,
+  computer: Effect.succeed(undefined),
+  elsewhere: Effect.succeed(false),
+  setComputer: undefined,
 })
 
 export const layer = Layer.effect(SessionStore)(
@@ -145,9 +185,14 @@ export const layer = Layer.effect(SessionStore)(
 )
 
 export const DECLINED =
-  "The user declined to unlock Bitwarden, or the unlock dialog timed out; nothing was done. Do not retry on your own: ask the user whether to continue"
+  "The user declined to unlock Bitwarden; nothing was done. Do not retry on your own: ask the user whether to continue"
 export const REJECTED =
   "The master password was not accepted after 3 attempts; nothing was unlocked. Do not retry on your own: ask the user how to continue"
+
+// Nobody answered, which is not a refusal. The user may never have seen the dialog.
+export const TIMED_OUT = `Nobody answered the Bitwarden dialog within ${Prompt.TIMEOUT_SECONDS / 60} minutes; nothing was done. Do not retry on your own: tell the user, and ask whether to continue`
+export const UNREACHABLE =
+  "The other computer that shows Botwarden's dialogs could not be reached, the connection was lost, or nobody is logged in to its desktop; nothing was approved or unlocked. The user did not decline. Do not retry on your own: ask them to check that computer, or to run `botwarden approve-on --this-computer` in their own terminal"
 
 const ATTEMPTS = 3
 
@@ -156,10 +201,13 @@ const ATTEMPTS = 3
 export const promptForSession = Effect.fn("Session.promptForSession")(function* (command: string) {
   const { ask } = yield* Prompt.UnlockPrompt
   if (ask === undefined) return undefined
+  const on = yield* (yield* SessionStore).computer
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const answer = yield* ask({ command, folder: process.cwd(), retry: attempt > 0 })
+    const answer = yield* ask({ command, folder: process.cwd(), retry: attempt > 0, on })
     if (answer._tag === "Unavailable") return undefined
     if (answer._tag === "Declined") return yield* fail(DECLINED)
+    if (answer._tag === "TimedOut") return yield* fail(TIMED_OUT)
+    if (answer._tag === "Unreachable") return yield* fail(UNREACHABLE)
     const session = yield* Bw.unlockWithPassword(answer.password)
     if (session !== undefined) return session
   }
@@ -167,7 +215,7 @@ export const promptForSession = Effect.fn("Session.promptForSession")(function* 
 })
 
 export const DENIED =
-  "The user denied Bitwarden access or the approval timed out. Do not retry on your own: ask the user whether to continue"
+  "The user denied Bitwarden access; nothing was done. Do not retry on your own: ask the user whether to continue"
 export const UNAVAILABLE =
   "Cannot show the Bitwarden approval dialog. Ask the user to run the command on their desktop or configure BW_SESSION for unattended use. Do not retry on your own"
 
@@ -213,8 +261,10 @@ export const credentials = (command: string) =>
         if (!access) return {}
         if (access.approved) return yield* access.load
         if (!approve) return yield* fail(UNAVAILABLE)
-        const decision = yield* approve({ command, folder: access.folder })
+        const decision = yield* approve({ command, folder: access.folder, on: yield* store.computer })
         if (decision === "denied") return yield* fail(DENIED)
+        if (decision === "timeout") return yield* fail(TIMED_OUT)
+        if (decision === "unreachable") return yield* fail(UNREACHABLE)
         if (decision !== "once" && decision !== "session") return yield* fail(UNAVAILABLE)
         const environment = yield* access.load
         if (decision === "session") yield* store.grant(access.marker)
@@ -314,6 +364,12 @@ export const status = Effect.gen(function* () {
   const access = supplied ? undefined : yield* savedAccess(store)
   const session = supplied ? "environment" : access ? "saved" : "none"
   const dialog = (yield* Prompt.UnlockPrompt).ask !== undefined
+  const dialogsOn = dialog
+    ? yield* store.computer.pipe(
+        Effect.map((computer) => computer ?? Prompt.HERE),
+        Effect.catch(() => Effect.succeed("unknown")),
+      )
+    : null
   // Status cannot silently release a key to a program on PATH to check whether it works.
   const environment = access?.approved ? yield* access.load : { BW_SESSION: supplied }
   const { status, lastSync } = yield* reported.pipe(Bw.withCredentials(environment))
@@ -323,6 +379,7 @@ export const status = Effect.gen(function* () {
       session,
       storage: store.storage,
       lastSync: lastSync ?? null,
+      dialogsOn,
       next: "A saved session needs approval in this folder. Run the command you need to check it.",
     }
   }
@@ -332,6 +389,7 @@ export const status = Effect.gen(function* () {
     session,
     storage: store.storage,
     lastSync: lastSync ?? null,
+    dialogsOn,
     ...(vault === "unlocked"
       ? {}
       : {

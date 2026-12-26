@@ -8,7 +8,7 @@ function run(args) {
   var action = args[0]
   var service = args[1]
   var account = args[2]
-  if (!service || !account || ["get", "fingerprint", "set", "remove"].indexOf(action) === -1)
+  if (!service || !account || ["get", "fingerprint", "exists", "set", "remove"].indexOf(action) === -1)
     throw new Error("Invalid Keychain operation")
   // Security constants are CFStringRefs; JXA needs their toll-free Objective-C
   // objects rather than the raw references when building an NSDictionary.
@@ -19,6 +19,13 @@ function run(args) {
   query.setObjectForKey($(account), cf($.kSecAttrAccount))
   var missing = -25300
   var status
+  if (action === "exists") {
+    // Asks for none of the entry's data, so macOS never asks to unlock the Keychain for it.
+    status = $.SecItemCopyMatching(query, null)
+    if (status === missing) return ""
+    if (status === 0) return "yes"
+    throw new Error("Keychain operation failed (" + status + ")")
+  }
   if (action === "get" || action === "fingerprint") {
     query.setObjectForKey(cf($.kSecMatchLimitOne), cf($.kSecMatchLimit))
     query.setObjectForKey($.NSNumber.numberWithBool(true), cf($.kSecReturnData))

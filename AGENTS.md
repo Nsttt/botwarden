@@ -32,6 +32,8 @@ src/cli.ts                  command table: flags -> module call -> JSON on stdou
 src/bw.ts                   the subprocess seam: bw / json / exec, privateInput, program, Failure, Credentials
 src/session.ts              where the session key comes from (BW_SESSION, saved store) and unlock/lock/status/sync
 src/prompt.ts               the native unlock dialog: detection, the dialogs, and their answers
+src/remote.ts               shows a dialog on another Mac over SSH: the ssh call, its options, and what counts as an answer
+src/computer.ts             approve-on: which computer shows the dialogs, with the user's consent
 src/unlock.jxa              macOS dialog, run inline through osascript; unlock.win.ps1 is the Windows one
 src/keychain.jxa            macOS Keychain bridge, run inline through osascript; the key crosses stdin/stdout only
 src/credential.win.ps1      Windows counterpart: DPAPI-encrypted file, run inline through powershell
@@ -39,13 +41,14 @@ scripts/build.ts            compiles the release archives and SHA256SUMS into di
 src/vault.ts                the only module that holds decrypted items: projects metadata, resolves references
 src/reference.ts            the bw:// reference format
 src/discover.ts             find (with near-miss suggestions), inventory, audit
-src/doctor.ts               doctor: versions and state, never unlocks or reads Keychain
+src/doctor.ts               doctor: versions and state, never unlocks; asks Keychain only whether another computer is set
 src/env.ts                  read, run, env write/resolve/run
 src/create.ts               create api-credential
 src/password.ts             password compare/update
 src/arguments.ts            keeps arguments after `--` away from the flag parser
 skills/botwarden/SKILL.md   the agent skill we ship; keep it in sync with the CLI
 test/fixtures/bin/bw        fake bw (bw.cmd launches it on Windows); tests assert its recorded calls
+test/fixtures/ssh           fake ssh, given to Prompt.native; no environment variable can select it
 ```
 
 ## Invariants
@@ -55,11 +58,13 @@ These are security properties. Do not weaken them.
 1. Secrets never appear in argv, stdout (except `read` and `env resolve`), stderr, or error messages. Plaintext reaches bw only through `Bw.bw(args, { input })`, base64-encoded on stdin.
 2. bw's stdout never reaches an error. Any call that sends or reveals plaintext passes `failure: "..."`, which replaces bw's stderr with that fixed message. Only bw's fixed "locked" and "not logged in" strings are recognized.
 3. Writes run once, then the result is read back and compared. A failure after a write must say it is unverified and must not be retried. Never add automatic retries.
-4. Every bw call runs with `--nointeraction`. Never let bw prompt; only `unlock`, run by the user in a terminal, may. A locked vault is unlocked through botwarden's own dialog (`src/prompt.ts`), at most once per command, and the master password reaches only the one `bw unlock --passwordenv` child. A declined dialog is final for that command.
+4. Every bw call runs with `--nointeraction`. Never let bw prompt; only `unlock`, run by the user in a terminal, may. (botwarden itself asks in a terminal only for `approve-on`.) A locked vault is unlocked through botwarden's own dialog (`src/prompt.ts`), at most once per command, and the master password reaches only the one `bw unlock --passwordenv` child. A declined dialog is final for that command.
 5. bw calls are slow, so batch: `find`, `inventory`, and a multi-reference env file each cost one `list items`.
 6. `run` and `env run` strip `BW_SESSION`, `BW_PASSWORD`, and Bitwarden API keys from the child's environment.
 7. On Windows, every program botwarden starts resolves through `PATH` only (`Bw.program`), never the current directory.
-8. Results are JSON on stdout and notices go to stderr. Every expected error is a `Bw.Failure`, printed as `botwarden: <message>` with exit code 1.
+8. Only the user chooses the computer that shows dialogs (`src/computer.ts`), by answering on this one. Never add an environment variable or flag that sets it or skips the question. A dialog there (`src/remote.ts`) runs through `/usr/bin/ssh` with strict host keys and `BatchMode`. The remote command is fixed, and the request crosses stdin as data. Anything but a complete, expected answer from a clean exit is a failure, never an approval, and never falls back to a dialog here.
+9. A refusal, a timeout, and an unreachable computer have different messages.
+10. Results are JSON on stdout and notices go to stderr. Every expected error is a `Bw.Failure`, printed as `botwarden: <message>` with exit code 1.
 
 ## Changing things
 

@@ -45,4 +45,27 @@ describe.skipIf(!enabled || store === undefined)(store?.name ?? "saved session s
     expect(result).toEqual([undefined, first, second, undefined])
     // Each helper starts powershell.exe on Windows, which takes about a second on CI.
   }, 90_000)
+
+  test.skipIf(process.platform !== "darwin")(
+    "the other computer is kept apart from the session",
+    async () => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const saved = yield* store!.make("dev.botwarden.test")
+          const set = saved.setComputer!
+          yield* set(undefined)
+          expect(yield* saved.computer).toBeUndefined()
+          expect(yield* saved.elsewhere).toBe(false)
+          yield* set("me@laptop")
+          yield* saved.save(Redacted.make("a key"))
+          yield* saved.remove
+          expect(yield* saved.computer).toBe("me@laptop")
+          expect(yield* saved.elsewhere).toBe(true)
+          yield* set(undefined)
+          expect(yield* saved.computer).toBeUndefined()
+        }).pipe(Effect.provide(BunServices.layer)),
+      )
+    },
+    90_000,
+  )
 })
