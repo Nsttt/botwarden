@@ -51,6 +51,20 @@ botwarden unlock    # unlock ahead of time, in your terminal or through the dial
 
 Until you approve a folder for the session, `status` reports a saved session's vault state as `unknown`. Checking it would require passing the key to `bw`. Run the command you need to bring up the approval dialog.
 
+### Answer on another computer
+
+If your agent runs on one Mac and you sit at another, have the dialogs open where you are. On the Mac the agent uses, in your own terminal:
+
+```sh
+ssh your-laptop true                      # must work without asking anything
+botwarden approve-on your-laptop          # asks you to confirm, then checks the connection
+botwarden approve-on --this-computer      # moves the dialogs back
+```
+
+Use any name `ssh` accepts, including an alias from your SSH configuration. Both computers must be Macs, and you must be logged in to the other one's desktop with Remote Login turned on. Nothing is installed there: Botwarden sends its dialog over SSH, and your answer or master password comes back over the same encrypted connection. The dialog names the computer that asks. An approval still covers one command, or one folder on the computer that asked.
+
+Botwarden refuses a host key it doesn't know, and SSH never asks anything itself. If the other computer can't be reached or the connection drops, the command fails and says so, nothing is approved, and the dialog closes. It doesn't fall back to this computer. `botwarden status` says where dialogs appear.
+
 If a dialog can't be shown, including when `CI` or `BOTWARDEN_PROMPT=never` disables it, a saved session needs an existing approval for that folder. For unattended jobs and Linux, explicitly supply `BW_SESSION`. It takes priority over the saved session and runs without a dialog.
 
 ## Use
@@ -94,6 +108,8 @@ Bitwarden has no API-credential item type. `create api-credential` stores a secu
 This is the main difference from 2password, and it matters. A 1Password service account can be limited to one vault. A Bitwarden session key cannot be limited: it opens everything your account can see, and it stays valid until you run `botwarden lock` (or `bw lock`, or unlock again elsewhere). Any process running as your user can ask Keychain for it, or on Windows decrypt the DPAPI file.
 
 The approval dialog controls access through Botwarden. It cannot stop a program running as you from reading the underlying store directly or switching to an approved folder. Only grant session access where you trust the programs running under your OS account. Run `botwarden lock` to revoke access.
+
+The same goes for `approve-on`. Whoever sits at the computer you name can approve access, so Botwarden asks you before it changes, and no environment variable or flag skips that. This stops an agent from redirecting the dialogs by accident or with a plain command. It cannot stop a program running as you that sets out to do it: such a program can type "yes" in a terminal it controls, change the Keychain entry, or edit your SSH configuration and known hosts so the name leads elsewhere. The computer you name also has to be one you trust with your master password.
 
 ## Other differences from 2password
 

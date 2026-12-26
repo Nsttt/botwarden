@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect"
 import { Bw } from "./bw.js"
 import { Prompt } from "./prompt.js"
+import { Session } from "./session.js"
 
 const INSTALL_BW = "Install the Bitwarden CLI: https://bitwarden.com/help/cli/"
 const LOG_IN = "Bitwarden is not logged in. Run `bw login`, then `botwarden unlock`, in your own terminal."
@@ -32,7 +33,14 @@ const local = (args: ReadonlyArray<string>) => {
   )
 }
 
-// Never reads Keychain and never unlocks anything, so it cannot prompt.
+// Where dialogs appear, but never the other computer's name.
+const dialogsOn = Effect.gen(function* () {
+  if ((yield* Prompt.UnlockPrompt).ask === undefined) return null
+  return (yield* (yield* Session.SessionStore).elsewhere) ? "another computer" : Prompt.HERE
+}).pipe(Effect.catch(() => Effect.succeed("unknown")))
+
+// Reads nothing from Keychain, only whether an entry for another computer exists, and never unlocks
+// anything, so it cannot prompt.
 export const doctor = (version: string) =>
   Effect.gen(function* () {
     const bwVersion = (yield* local(["--version"]))?.trim()
@@ -63,6 +71,7 @@ export const doctor = (version: string) =>
       session,
       // Which dialog a locked vault would show; detected without showing one.
       unlockDialog: Prompt.detect(),
+      dialogsOn: yield* dialogsOn,
       ...(notes.length === 0 ? {} : { notes }),
     }
   })

@@ -12,7 +12,7 @@ description: Use for any password, API key, token, credential, secret, or Bitwar
 - Never print, log, summarize, or repeat secret values. Pass `bw://` references around instead.
 - Never ask the user for their master password in the conversation, and never run `bw unlock` or `bw login` yourself.
 - Just run the command you need. Botwarden may ask the user to approve access or unlock a locked vault. Don't run `status` or `unlock` first.
-- If approval is denied, unavailable or times out, the user cancels unlock, or the password is rejected, stop and ask the user how to continue. Never retry on your own or try to bypass approval by changing folders, reading the session store or using raw `bw`.
+- If approval is denied, unavailable or times out, the other computer that shows the dialogs can't be reached, the user cancels unlock, or the password is rejected, stop and ask the user how to continue. Never retry on your own or try to bypass approval by changing folders, reading the session store or using raw `bw`.
 - If a command says the vault is locked and no dialog could be shown, or Bitwarden is not logged in, stop and ask the user to run `botwarden unlock` (or `bw login`) in their own terminal. Then retry once.
 - Each call takes a few seconds. Batch a task's work into as few commands as possible: many queries in one `find`, many references in one env file run with `env run`.
 - Never retry a write that failed or reported "unverified". Run `find` first to check whether it already happened.
@@ -87,7 +87,9 @@ Treat findings as candidates for review. Propose renames or changes, and only ma
 
 On macOS and Windows the user can deny a saved session request, allow one command, or allow all Botwarden commands in this exact folder until the session is locked or replaced. A locked vault asks the user for their master password through the unlock dialog. Unlocking covers that command only. Batch related queries to minimize interruptions.
 
-- `botwarden status` never asks for approval. A saved session with vault state `unknown` needs approval in this folder.
+The user can have these dialogs open on another Mac of theirs. Never run `botwarden approve-on` to change that, and never confirm it for them. When nobody answers a dialog, or the other computer can't be reached, the error says so. That is not a refusal, but still stop: tell the user, who may not have seen the dialog. If they are at another Mac, tell them they can run `botwarden approve-on <ssh-name>` themselves in a terminal on this computer.
+
+- `botwarden status` never asks for approval, and `dialogsOn` says which computer shows the dialogs. A saved session with vault state `unknown` needs approval in this folder.
 - `botwarden lock` ends access. Run it only when the user asks.
 - `BW_SESSION` in the environment overrides the saved session for unattended use (Linux, CI). Never request a session key in chat.
 - The session reaches the user's whole vault, not a subset. Read only what the task needs.

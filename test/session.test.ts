@@ -3,8 +3,10 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
 import { Effect, Redacted } from "effect"
 import { Bw } from "../src/bw.js"
+import { Computer } from "../src/computer.js"
 import { Discover } from "../src/discover.js"
 import { Create } from "../src/create.js"
+import { Doctor } from "../src/doctor.js"
 import { Prompt } from "../src/prompt.js"
 import { Session } from "../src/session.js"
 import { fakeVault, ids, MASTER_PASSWORD } from "./harness.js"
@@ -14,6 +16,7 @@ const memoryStore = (initial?: string) => {
   let saved = initial === undefined ? undefined : Redacted.make(initial)
   const reads = { count: 0, checks: 0 }
   const grants = new Set<string>()
+  let computer: string | undefined
   const service = Session.SessionStore.of({
     storage: "memory",
     available: true,
@@ -39,12 +42,24 @@ const memoryStore = (initial?: string) => {
       grants.clear()
       saved = undefined
     }),
+    computer: Effect.sync(() => computer),
+    elsewhere: Effect.sync(() => computer !== undefined),
+    setComputer: (chosen) =>
+      Effect.sync(() => {
+        computer = chosen
+      }),
   })
   return { service, reads, grants, saved: () => (saved === undefined ? undefined : Redacted.value(saved)) }
 }
 
-// A stand-in for the unlock dialog that answers from a script: a password, "cancel", or "unavailable".
-const scriptedPrompt = (answers: ReadonlyArray<string>, decision: Prompt.Approval = "once") => {
+// A stand-in for the dialogs that answers from a script: a password, "cancel", "timeout", "unreachable",
+// or "unavailable".
+const scriptedPrompt = (
+  answers: ReadonlyArray<string>,
+  decision: Prompt.Approval = "once",
+  consent: Prompt.Consent = "denied",
+) => {
+  const questions: Array<Prompt.Message> = []
   const approvals: Array<Prompt.AccessRequest> = []
   const remaining = [...answers]
   const asked: Array<Prompt.Request> = []
@@ -60,11 +75,18 @@ const scriptedPrompt = (answers: ReadonlyArray<string>, decision: Prompt.Approva
         asked.push(request)
         const next = remaining.shift() ?? "cancel"
         if (next === "cancel") return { _tag: "Declined" }
+        if (next === "timeout") return { _tag: "TimedOut" }
+        if (next === "unreachable") return { _tag: "Unreachable" }
         if (next === "unavailable") return { _tag: "Unavailable" }
         return { _tag: "Password", password: Redacted.make(next) }
       }),
+    choose: (question) =>
+      Effect.sync(() => {
+        questions.push(question)
+        return consent
+      }),
   })
-  return { service, asked, approvals }
+  return { service, asked, approvals, questions }
 }
 
 // Runs an effect the way the CLI does: credentials come from the session store, and a locked
@@ -208,13 +230,18 @@ describe("credentials", () => {
 })
 
 describe("saved session approval", () => {
-  test("denial, timeout or no dialog stops before releasing the key or calling bw", async () => {
+  test("denial, timeout, an unreachable computer or no dialog stops before releasing the key or calling bw", async () => {
     const vault = fakeVault()
     const store = memoryStore("session-1")
-    for (const decision of ["denied", "unavailable"] as const) {
+    for (const [decision, expected] of [
+      ["denied", Session.DENIED],
+      ["timeout", Session.TIMED_OUT],
+      ["unreachable", Session.UNREACHABLE],
+      ["unavailable", Session.UNAVAILABLE],
+    ] as const) {
       const prompt = scriptedPrompt([MASTER_PASSWORD], decision)
       const error = await message(store, Discover.find(["SECRET"]), prompt.service)
-      expect(error).toBe(decision === "denied" ? Session.DENIED : Session.UNAVAILABLE)
+      expect(error).toBe(expected)
       expect(error).not.toContain("SECRET")
       expect(prompt.approvals).toEqual([{ command: "find", folder: realpathSync.native(process.cwd()) }])
       expect(prompt.asked).toHaveLength(0)
@@ -309,6 +336,7 @@ describe("status, lock, and sync", () => {
       session: "saved",
       storage: "memory",
       lastSync: "2026-11-16T09:00:00.000Z",
+      dialogsOn: null,
     })
     const locked = await withStore(memoryStore(), Session.status)
     expect(locked).toMatchObject({
@@ -389,6 +417,22 @@ describe("the unlock dialog", () => {
     expect(store.saved()).toBeUndefined()
   })
 
+  test("a dialog nobody answers and a computer out of reach are not called a refusal", async () => {
+    for (const [answer, expected] of [
+      ["timeout", Session.TIMED_OUT],
+      ["unreachable", Session.UNREACHABLE],
+    ] as const) {
+      const vault = locked()
+      const prompt = scriptedPrompt([answer, MASTER_PASSWORD])
+      const refusal = await message(memoryStore(), Discover.find(["deploy"]), prompt.service)
+      expect(refusal).toBe(expected)
+      expect(refusal).not.toContain("user declined")
+      expect(refusal).toContain("Do not retry")
+      expect(prompt.asked).toHaveLength(1)
+      expect(unlockCalls(vault)).toHaveLength(0)
+    }
+  })
+
   test("without a screen it falls back to asking for botwarden unlock", async () => {
     locked()
     const refusal = await message(memoryStore(), Discover.find(["deploy"]), scriptedPrompt(["unavailable"]).service)
@@ -444,5 +488,100 @@ describe("the unlock dialog", () => {
     expect(result).toMatchObject({ unlocked: true, verified: true })
     expect(prompt.asked[0]?.command).toBe("unlock")
     expect(store.saved()).toBe("session-2")
+  })
+})
+
+describe("choosing another computer", () => {
+  const nobody = { terminal: undefined, reachable: () => Effect.succeed(true) }
+  const chosen = (store: ReturnType<typeof memoryStore>) => Effect.runPromise(store.service.computer)
+
+  test("needs the user's consent, and changes nothing without it", async () => {
+    let connections = 0
+    const reachable = () => Effect.sync(() => (connections += 1) > 0)
+    for (const consent of ["denied", "timeout", "unavailable"] as const) {
+      const store = memoryStore()
+      const prompt = scriptedPrompt([], "once", consent)
+      const refusal = await message(
+        store,
+        Computer.approveOn("laptop", { terminal: undefined, reachable }),
+        prompt.service,
+      )
+      expect(refusal).toContain("nothing was changed")
+      expect(prompt.questions).toEqual([Computer.question("laptop")])
+      expect(prompt.questions[0]?.detail).toContain("Computer: laptop\n")
+      expect(await chosen(store)).toBeUndefined()
+    }
+    expect(await message(memoryStore(), Computer.approveOn("laptop", nobody))).toContain("Only the user can choose")
+    expect(connections).toBe(0)
+  })
+
+  test("the terminal is asked instead of a dialog when the user is at one", async () => {
+    const store = memoryStore()
+    const prompt = scriptedPrompt([], "once", "denied")
+    const terminal = () => Effect.succeed("yes" as const)
+    expect(await withStore(store, Computer.approveOn("me@laptop", { ...nobody, terminal }), prompt.service)).toEqual({
+      dialogsOn: "me@laptop",
+      changed: true,
+    })
+    expect(prompt.questions).toEqual([])
+    expect(await chosen(store)).toBe("me@laptop")
+  })
+
+  test("a computer that cannot show dialogs is not saved", async () => {
+    const store = memoryStore()
+    const yes = scriptedPrompt([], "once", "yes").service
+    const refusal = await message(
+      store,
+      Computer.approveOn("laptop", { terminal: undefined, reachable: () => Effect.succeed(false) }),
+      yes,
+    )
+    expect(refusal).toContain("nothing was changed")
+    expect(await chosen(store)).toBeUndefined()
+  })
+
+  test("a name ssh could read as an option is refused before anyone is asked", async () => {
+    const prompt = scriptedPrompt([], "once", "yes")
+    for (const name of ["-oProxyCommand=x", "a b", "a;b", "$(x)", "me@-x", "@laptop", "a\nb", ""]) {
+      expect(await message(memoryStore(), Computer.approveOn(name, nobody), prompt.service)).toContain(
+        "as you would for",
+      )
+    }
+    expect(prompt.questions).toEqual([])
+  })
+
+  test("from then on both dialogs open there, until the user moves them back", async () => {
+    const vault = fakeVault()
+    const store = memoryStore("session-1")
+    const prompt = scriptedPrompt([MASTER_PASSWORD], "once", "yes")
+    await withStore(store, Computer.approveOn("laptop", nobody), prompt.service)
+    await withStore(store, Session.sync, prompt.service)
+    expect(prompt.approvals[0]?.on).toBe("laptop")
+    vault.update((state) => {
+      state.session = null
+    })
+    await withStore(store, Session.sync, prompt.service)
+    expect(prompt.asked[0]?.on).toBe("laptop")
+    // Locking ends access, not the choice of computer.
+    await withStore(store, Session.lock, prompt.service)
+    expect(await withStore(store, Session.status, prompt.service)).toMatchObject({ dialogsOn: "laptop" })
+    await withStore(store, Computer.approveOn(undefined, nobody), prompt.service)
+    expect(prompt.questions).toHaveLength(2)
+    expect(await withStore(store, Session.status, prompt.service)).toMatchObject({ dialogsOn: "this computer" })
+    expect(await withStore(store, Computer.approveOn(undefined, nobody), prompt.service)).toMatchObject({
+      changed: false,
+    })
+    expect(prompt.questions).toHaveLength(2)
+  })
+
+  test("doctor says that dialogs appear elsewhere, not where", async () => {
+    fakeVault()
+    const store = memoryStore()
+    const prompt = scriptedPrompt([], "once", "yes")
+    expect(await withStore(store, Doctor.doctor("0.0.0"), prompt.service)).toMatchObject({ dialogsOn: "this computer" })
+    await withStore(store, Computer.approveOn("laptop", nobody), prompt.service)
+    const report = await withStore(store, Doctor.doctor("0.0.0"), prompt.service)
+    expect(report.dialogsOn).toBe("another computer")
+    expect(JSON.stringify(report)).not.toContain("laptop")
+    expect(await withStore(store, Doctor.doctor("0.0.0"))).toMatchObject({ dialogsOn: null })
   })
 })

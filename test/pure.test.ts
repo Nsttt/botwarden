@@ -193,7 +193,7 @@ describe("unlock dialog answers", () => {
   test("zenity and kdialog print the password, and exit 1 on cancel or 5 on timeout", () => {
     expect(revealed(Prompt.parseDesktop("secret\n", 0))).toBe("secret")
     expect(revealed(Prompt.parseDesktop("", 1))).toBe("Declined")
-    expect(revealed(Prompt.parseDesktop("", 5))).toBe("Declined")
+    expect(revealed(Prompt.parseDesktop("", 5))).toBe("TimedOut")
     expect(revealed(Prompt.parseDesktop("", 255))).toBe("Unavailable")
   })
 

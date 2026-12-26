@@ -2,7 +2,9 @@
 // Unlock prints "ok:" followed by the master password, or "cancel". The title
 // and detail arrive as arguments; the password leaves only on stdout, to botwarden. botwarden stops
 // this helper when the dialog times out, so it keeps no timer of its own.
+// With "remote" as its only argument it runs on another computer over SSH; see remote() below.
 ObjC.import("AppKit")
+ObjC.import("stdlib")
 
 var nothing = function (value) {
   return value === undefined || value === null || ObjC.unwrap(value) === undefined
@@ -62,13 +64,19 @@ function icon() {
   return image
 }
 
-function dialog(title, detail, approval) {
+function dialog(title, detail, mode) {
   var alert = $.NSAlert.alloc.init
   alert.messageText = title
   alert.informativeText = detail
   var image = icon()
   if (image !== undefined) alert.icon = image
-  if (approval) {
+  if (mode === "choose") {
+    alert.addButtonWithTitle("Cancel").keyEquivalent = "\u001b"
+    alert.addButtonWithTitle("Allow")
+    alert.window.level = $.NSFloatingWindowLevel
+    return { alert: alert }
+  }
+  if (mode === "approve") {
     // Escape denies. Neither approval button is the default.
     alert.addButtonWithTitle("Deny").keyEquivalent = "\u001b"
     alert.addButtonWithTitle("Allow once")
@@ -90,24 +98,107 @@ function dialog(title, detail, approval) {
   return { alert: alert, field: field }
 }
 
-// oxlint-disable-next-line no-unused-vars -- osascript calls run() as the script entry point
-function run(argv) {
-  var title = argv[0]
-  var detail = argv[1]
+function ask(title, detail, mode) {
   if (!title || !detail) throw new Error("Invalid prompt")
   var app = $.NSApplication.sharedApplication
   // A dialog without a Dock icon or menu bar, brought to the front.
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
-  var approval = argv[2] === "approve"
-  var shown = dialog(title, detail, approval)
+  var shown = dialog(title, detail, mode)
   app.activateIgnoringOtherApps(true)
   // JXA can bridge NSInteger values as strings, including the response constants.
   var result = Number(shown.alert.runModal)
-  if (approval) {
+  if (mode === "choose") return result === Number($.NSAlertSecondButtonReturn) ? "yes" : "cancel"
+  if (mode === "approve") {
     if (result === Number($.NSAlertSecondButtonReturn)) return "once"
     if (result === Number($.NSAlertThirdButtonReturn)) return "session"
     return "cancel"
   }
   if (result !== Number($.NSAlertFirstButtonReturn)) return "cancel"
   return "ok:" + ObjC.unwrap(shown.field.stringValue)
+}
+
+// The other computer closes the dialog after this many seconds without a sign of life from the one asking.
+var SILENCE_SECONDS = 15
+
+// osascript encodes a returned string by the locale, which an SSH session may not set. A password must
+// arrive exactly as typed, so write UTF-8 directly.
+function say(text) {
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData($(text + "\n").dataUsingEncoding($.NSUTF8StringEncoding))
+}
+
+// Whether this user is logged in to the desktop in front of the screen. The screen may be locked.
+function onDesktop() {
+  ObjC.import("CoreGraphics")
+  var session = $.CGSessionCopyCurrentDictionary()
+  if (nothing(session)) return false
+  return ObjC.deepUnwrap(ObjC.castRefToObject(session)).kCGSSessionOnConsoleKey === true
+}
+
+// The request is one line on stdin: base64 of JSON. It is only ever parsed as data. Undefined when the
+// connection ends first.
+function receive(stdin) {
+  var received = ""
+  while (received.indexOf("\n") === -1) {
+    var data = stdin.availableData
+    if (Number(data.length) === 0) return undefined
+    received += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSASCIIStringEncoding))
+  }
+  var json = $.NSData.alloc.initWithBase64EncodedStringOptions(received.split("\n")[0], 0)
+  return JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(json, $.NSUTF8StringEncoding)))
+}
+
+// Ends this process, and its dialog with it, once stdin ends or goes quiet: whoever asked has stopped
+// waiting, or the connection is lost.
+function closeWhenAlone(stdin) {
+  var heard = Date.now()
+  var modes = $([$.NSRunLoopCommonModes])
+  ObjC.registerSubclass({
+    name: "BotwardenConnection",
+    methods: {
+      "received:": {
+        types: ["void", ["id"]],
+        implementation: function (notification) {
+          var data = notification.userInfo.objectForKey($.NSFileHandleNotificationDataItem)
+          if (nothing(data) || Number(data.length) === 0) $.exit(1)
+          heard = Date.now()
+          stdin.readInBackgroundAndNotifyForModes(modes)
+        },
+      },
+      "check:": {
+        types: ["void", ["id"]],
+        implementation: function () {
+          if (Date.now() - heard > SILENCE_SECONDS * 1000) $.exit(1)
+        },
+      },
+    },
+  })
+  var connection = $.BotwardenConnection.alloc.init
+  $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+    connection,
+    "received:",
+    $.NSFileHandleReadCompletionNotification,
+    stdin,
+  )
+  stdin.readInBackgroundAndNotifyForModes(modes)
+  var timer = $.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(1, connection, "check:", $(), true)
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSRunLoopCommonModes)
+}
+
+// Runs on the computer that shows the dialog. Writes "ready" when it can show one and, unless that was
+// the whole question, shows it and writes the answer.
+function remote() {
+  var stdin = $.NSFileHandle.fileHandleWithStandardInput
+  var request = receive(stdin)
+  if (request === undefined || !onDesktop()) $.exit(1)
+  // On a line of its own, whatever a login shell printed before it.
+  say("\nready")
+  if (request.mode === "check") $.exit(0)
+  closeWhenAlone(stdin)
+  say(ask(request.title, request.detail, request.mode))
+  $.exit(0)
+}
+
+// oxlint-disable-next-line no-unused-vars -- osascript calls run() as the script entry point
+function run(argv) {
+  return argv[0] === "remote" ? remote() : ask(argv[0], argv[1], argv[2])
 }
