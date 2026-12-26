@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/Nsttt/botwarden/compare/botwarden-v0.2.0...botwarden-v0.3.0) (2026-12-26)
+
+
+### Features
+
+* answer approval and unlock dialogs on another Mac ([6469992](https://github.com/Nsttt/botwarden/commit/6469992a4c871ff23c598dece8e367736132f26b)), closes [#10](https://github.com/Nsttt/botwarden/issues/10)
+
 ## [0.2.0](https://github.com/Nsttt/botwarden/compare/botwarden-v0.1.2...botwarden-v0.2.0) (2026-12-17)
 
 
